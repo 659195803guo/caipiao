@@ -50,12 +50,24 @@ public final class LocalStore: Sendable {
     private let baseDirectory: URL
     private let sharedDirectory: URL?
 
+    public static func resolvedAppGroupURLs() -> [URL] {
+        let fm = FileManager.default
+        var candidateIDs: [String] = []
+        if let altGroups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] {
+            candidateIDs.append(contentsOf: altGroups)
+        }
+        if !candidateIDs.contains(Self.appGroupID) {
+            candidateIDs.append(Self.appGroupID)
+        }
+        return candidateIDs.compactMap { fm.containerURL(forSecurityApplicationGroupIdentifier: $0) }
+    }
+
     public init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         self.baseDirectory = docs.appendingPathComponent("SSQQuant", isDirectory: true)
         try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
-        self.sharedDirectory = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupID)
+        self.sharedDirectory = Self.resolvedAppGroupURLs().first
     }
 
     public func loadDrawsWithSeedFallback() -> [DrawRecord] {
@@ -114,8 +126,7 @@ public final class LocalStore: Sendable {
     }
 
     public static func readWidgetSnapshot() -> WidgetSharedSnapshot? {
-        let fm = FileManager.default
-        if let groupURL = fm.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
+        for groupURL in resolvedAppGroupURLs() {
             let fileURL = groupURL.appendingPathComponent(widgetSnapshotName)
             if let data = try? Data(contentsOf: fileURL),
                let decoded = try? JSONDecoder().decode(WidgetSharedSnapshot.self, from: data) {

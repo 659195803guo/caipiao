@@ -1,159 +1,246 @@
 import SwiftUI
 import WidgetKit
+import AppIntents
 import SSQCore
 
 struct SSQEntry: TimelineEntry {
     let date: Date
-    let snapshot: WidgetSharedSnapshot?
+    let data: SSQWidgetDisplayData
 }
 
 struct SSQProvider: TimelineProvider {
     func placeholder(in context: Context) -> SSQEntry {
-        SSQEntry(date: Date(), snapshot: nil)
+        SSQEntry(date: Date(), data: WidgetDataEngine.fallbackDisplay)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (SSQEntry) -> Void) {
-        completion(SSQEntry(date: Date(), snapshot: readSharedSnapshot()))
+        completion(SSQEntry(date: Date(), data: WidgetDataEngine.loadFastSnapshot()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<SSQEntry>) -> Void) {
-        let entry = SSQEntry(date: Date(), snapshot: readSharedSnapshot())
-        let nextUpdate = Calendar.current.date(byAdding: .hour, value: 4, to: Date()) ?? Date()
-        completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
-    }
-
-    private func readSharedSnapshot() -> WidgetSharedSnapshot? {
-        let appGroupID = "group.com.personal.ssqquant"
-        guard let url = FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
-            .appendingPathComponent("widget_snapshot.json"),
-              let data = try? Data(contentsOf: url) else {
-            return nil
+        Task {
+            let latestData = await WidgetDataEngine.loadLatestForTimeline(forceNetworkAndShuffle: false)
+            let entry = SSQEntry(date: Date(), data: latestData)
+            let nextUpdate = Calendar.current.date(byAdding: .hour, value: 4, to: Date()) ?? Date()
+            completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
         }
-        return try? JSONDecoder().decode(WidgetSharedSnapshot.self, from: data)
     }
 }
 
-struct WidgetSharedSnapshot: Codable {
-    let updatedAt: Date
-    let latestDraw: DrawRecord?
-    let nextIssue: String
-    let topRecommended: RecommendedTicket?
-    let totalDrawsCount: Int
-    let activePolicyVersion: String
+private struct WidgetAdaptiveBackground: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        LinearGradient(
+            colors: scheme == .dark
+                ? [Color(hex: 0x1A1E24), Color(hex: 0x101215)]
+                : [Color.white, Color(hex: 0xF4F6F9)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
 }
 
 struct SSQWidgetEntryView: View {
     var entry: SSQProvider.Entry
-    @Environment(\.widgetFamily) var family
+    @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let snap = entry.snapshot
-        ZStack {
-            ContainerRelativeShape()
-                .fill(AppTheme.obsidian)
-
-            if family == .systemSmall {
-                smallView(snap)
-            } else {
-                mediumView(snap)
-            }
+        if family == .systemSmall {
+            smallView(entry.data)
+        } else {
+            mediumView(entry.data)
         }
     }
 
-    private func smallView(_ snap: WidgetSharedSnapshot?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("第 \(snap?.nextIssue ?? "下") 期")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.75))
-                Spacer()
-                Text(snap?.activePolicyVersion ?? "v1.0")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(AppTheme.emerald)
+    // MARK: - 中号小组件：极简双行大立体球（最新开奖 + 下期最优推荐）
+
+    private func mediumView(_ data: SSQWidgetDisplayData) -> some View {
+        let latest = data.latestDraw ?? WidgetDataEngine.fallbackDisplay.latestDraw
+        return VStack(alignment: .leading, spacing: 10) {
+            // 第一行：最新开奖 6+1
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(AppTheme.redBallMid)
+                        .frame(width: 5, height: 5)
+                    Text("最新开奖")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                    Text(latest?.issue ?? "--")
+                        .font(.caption2.weight(.bold))
+                        .monoNumeric()
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                    Spacer()
+                }
+
+                ballRow(
+                    reds: latest?.reds ?? [7, 15, 17, 21, 27, 30],
+                    blue: latest?.blue ?? 14,
+                    diameter: 33,
+                    fontSize: 13.5
+                )
             }
 
-            if let rec = snap?.topRecommended {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
-                    ForEach(rec.reds, id: \.self) { r in
-                        smallBall(r, isRed: true)
+            Rectangle()
+                .fill(scheme == .dark ? Color.white.opacity(0.09) : Color(hex: 0xE5E7EB))
+                .frame(height: 0.8)
+
+            // 第二行：下期最优推荐 6+1 + 极简桌面直点刷新按钮
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(AppTheme.emerald)
+                        .frame(width: 5, height: 5)
+                    Text("下期推荐")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(AppTheme.emerald)
+                    Text(data.nextIssue)
+                        .font(.caption2.weight(.bold))
+                        .monoNumeric()
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                    Spacer()
+                    refreshCircleButton
+                }
+
+                ballRow(
+                    reds: data.recommendedReds,
+                    blue: data.recommendedBlue,
+                    diameter: 33,
+                    fontSize: 13.5
+                )
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+    }
+
+    // MARK: - 小号小组件：聚焦下期推荐大立体球
+
+    private func smallView(_ data: SSQWidgetDisplayData) -> some View {
+        let topReds = Array(data.recommendedReds.prefix(4))
+        let bottomReds = Array(data.recommendedReds.dropFirst(4))
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
+                Text("推荐 \(data.nextIssue)")
+                    .font(.caption2.weight(.bold))
+                    .monoNumeric()
+                    .foregroundStyle(AppTheme.emerald)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                refreshCircleButton
+            }
+
+            Spacer(minLength: 6)
+
+            VStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Spacer(minLength: 0)
+                    ForEach(topReds, id: \.self) { num in
+                        glossyBall(num, isRed: true, diameter: 29, fontSize: 12)
                     }
-                    smallBall(rec.blue, isRed: false)
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
-                Text("反拥挤 \(Int(rec.antiCrowdingScore.rounded())) 分")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(AppTheme.emerald)
-            } else {
-                Spacer()
-                Text("打开 App 同步数据")
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.6))
+
+                HStack(spacing: 5) {
+                    Spacer(minLength: 0)
+                    ForEach(bottomReds, id: \.self) { num in
+                        glossyBall(num, isRed: true, diameter: 29, fontSize: 12)
+                    }
+                    Rectangle()
+                        .fill(scheme == .dark ? Color.white.opacity(0.14) : Color(hex: 0xD1D5DB))
+                        .frame(width: 1, height: 14)
+                        .padding(.horizontal, 1)
+                    glossyBall(data.recommendedBlue, isRed: false, diameter: 29, fontSize: 12)
+                    Spacer(minLength: 0)
+                }
             }
+
+            Spacer(minLength: 2)
         }
         .padding(14)
     }
 
-    private func mediumView(_ snap: WidgetSharedSnapshot?) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("SSQ QUANT · \(snap?.totalDrawsCount ?? 3540) 期")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.72))
-                Spacer()
-                if snap?.latestDraw?.isSpecialProvisionActive == true {
-                    Text("2026 福运奖开启")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(AppTheme.emerald)
-                }
-            }
+    // MARK: - Shared 3D Visual Elements
 
-            if let latest = snap?.latestDraw {
-                HStack(spacing: 5) {
-                    Text("最新 \(latest.issue)")
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.6))
-                        .frame(width: 68, alignment: .leading)
-                    ForEach(latest.reds, id: \.self) { r in smallBall(r, isRed: true) }
-                    smallBall(latest.blue, isRed: false)
-                }
-            }
-
-            if let rec = snap?.topRecommended {
-                HStack(spacing: 5) {
-                    Text("推荐 \(snap?.nextIssue ?? "")")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(AppTheme.emerald)
-                        .frame(width: 68, alignment: .leading)
-                    ForEach(rec.reds, id: \.self) { r in smallBall(r, isRed: true) }
-                    smallBall(rec.blue, isRed: false)
-                }
-            }
+    private var refreshCircleButton: some View {
+        Button(intent: RefreshSSQWidgetIntent()) {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(AppTheme.textSecondary(scheme))
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(AppTheme.cardElevated(scheme)))
+                .overlay(Circle().strokeBorder(AppTheme.border(scheme), lineWidth: 0.8))
         }
-        .padding(14)
+        .buttonStyle(.plain)
+        .accessibilityLabel("同步并切换下一注推荐")
     }
 
-    private func smallBall(_ num: UInt8, isRed: Bool) -> some View {
-        Text(String(format: "%02d", num))
-            .font(.system(size: 11, weight: .bold, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(.white)
-            .frame(width: 24, height: 24)
-            .background(Circle().fill(isRed ? AppTheme.redBallMid : AppTheme.blueBallMid))
+    private func ballRow(reds: [UInt8], blue: UInt8, diameter: CGFloat, fontSize: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Array(reds.enumerated()), id: \.offset) { idx, num in
+                if idx > 0 {
+                    Spacer(minLength: 2)
+                }
+                glossyBall(num, isRed: true, diameter: diameter, fontSize: fontSize)
+            }
+            Spacer(minLength: 4)
+            Rectangle()
+                .fill(scheme == .dark ? Color.white.opacity(0.14) : Color(hex: 0xD1D5DB))
+                .frame(width: 1, height: diameter * 0.48)
+            Spacer(minLength: 4)
+            glossyBall(blue, isRed: false, diameter: diameter, fontSize: fontSize)
+        }
+    }
+
+    private func glossyBall(_ num: UInt8, isRed: Bool, diameter: CGFloat, fontSize: CGFloat) -> some View {
+        let label = String(format: "%02d", num)
+        return ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: isRed
+                            ? [AppTheme.redBallTop, AppTheme.redBallMid, AppTheme.redBallDeep]
+                            : [AppTheme.blueBallTop, AppTheme.blueBallMid, AppTheme.blueBallDeep],
+                        center: .init(x: 0.32, y: 0.28),
+                        startRadius: 1,
+                        endRadius: diameter * 0.72
+                    )
+                )
+                .shadow(
+                    color: (isRed ? AppTheme.redBallMid : AppTheme.blueBallMid)
+                        .opacity(scheme == .dark ? 0.34 : 0.28),
+                    radius: 3.5,
+                    x: 0,
+                    y: 2
+                )
+
+            Circle()
+                .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.7)
+
+            Text(label)
+                .font(.system(size: fontSize, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+        }
+        .frame(width: diameter, height: diameter)
     }
 }
 
 @main
 struct SSQWidget: Widget {
-    let kind: String = "SSQQuantWidget"
-
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: SSQProvider()) { entry in
+        StaticConfiguration(kind: WidgetDataEngine.widgetKind, provider: SSQProvider()) { entry in
             SSQWidgetEntryView(entry: entry)
-                .containerBackground(AppTheme.obsidian, for: .widget)
+                .containerBackground(for: .widget) {
+                    WidgetAdaptiveBackground()
+                }
         }
+        .contentMarginsDisabled()
         .configurationDisplayName("双色球定量推荐")
-        .description("实时查看最新开奖、2026 福运奖状态与下期最优 6+1 推荐。")
+        .description("最新开奖 6+1 与下期最优推荐立体球一览，支持桌面一键刷新。")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
