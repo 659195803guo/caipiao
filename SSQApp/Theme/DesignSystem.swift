@@ -128,33 +128,3 @@ public extension View {
         self.fontDesign(.rounded).monospacedDigit()
     }
 }
-
-public enum Haptics {
-    @MainActor
-    public static func light() {
-        #if os(iOS)
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        #endif
-    }
-
-    @MainActor
-    public static func medium() {
-        #if os(iOS)
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        #endif
-    }
-
-    @MainActor
-    public static func selection() {
-        #if os(iOS)
-        UISelectionFeedbackGenerator().selectionChanged()
-        #endif
-    }
-
-    @MainActor
-    public static func success() {
-        #if os(iOS)
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        #endif
-    }
-}

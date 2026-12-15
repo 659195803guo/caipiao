@@ -19,11 +19,12 @@ struct SpecialFunctionsTests {
         let q32 = SpecialFunctions.upperIncompleteGammaQ(a: 16.0, x: 46.19425952027847 / 2.0)
         #expect(abs(q32 - 0.05) < 1e-12)
 
-        // 极端右尾 df=32: chi2 = 63.4870198... -> Q = 0.00075 (series vs CF boundary check)
-        let q32Low = SpecialFunctions.upperIncompleteGammaQ(a: 16.0, x: 10.0) // x < a+1 series branch
-        let q32High = SpecialFunctions.upperIncompleteGammaQ(a: 16.0, x: 25.0) // x >= a+1 CF branch
-        #expect(q32Low > 0.99 && q32Low <= 1.0)
-        #expect(q32High > 0.0 && q32High < 0.02)
+        // 极端区间 df=32: series (x < a+1) vs CF (x >= a+1) 分支检查
+        // x=10 (chi2=20): P(chi2(32) >= 20) ≈ 0.9512; x=25 (chi2=50): P(chi2(32) >= 50) ≈ 0.0223
+        let q32Low = SpecialFunctions.upperIncompleteGammaQ(a: 16.0, x: 10.0)
+        let q32High = SpecialFunctions.upperIncompleteGammaQ(a: 16.0, x: 25.0)
+        #expect(q32Low > 0.90 && q32Low < 0.99)
+        #expect(q32High > 0.01 && q32High < 0.05)
         // Wilson-Hilferty 误差在 1e-3 以内与精确值吻合
         let wh = SpecialFunctions.wilsonHilfertyPValue(chi2: 46.19425952, df: 32.0)
         #expect(abs(wh - q32) < 5e-4)

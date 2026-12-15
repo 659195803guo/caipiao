@@ -45,6 +45,10 @@ func runAllSuites() throws {
         try check(abs(q15 - 0.05) < 1e-12, "df=15 95% quantile")
         let q32 = SpecialFunctions.upperIncompleteGammaQ(a: 16.0, x: 46.19425952027847 / 2.0)
         try check(abs(q32 - 0.05) < 1e-12, "df=32 95% quantile")
+        let q32Low = SpecialFunctions.upperIncompleteGammaQ(a: 16.0, x: 10.0)
+        let q32High = SpecialFunctions.upperIncompleteGammaQ(a: 16.0, x: 25.0)
+        try check(q32Low > 0.90 && q32Low < 0.99, "df=32 series branch at chi2=20")
+        try check(q32High > 0.01 && q32High < 0.05, "df=32 CF branch at chi2=50")
         let wh = SpecialFunctions.wilsonHilfertyPValue(chi2: 46.19425952, df: 32.0)
         try check(abs(wh - q32) < 5e-4, "Wilson-Hilferty approx")
     }
