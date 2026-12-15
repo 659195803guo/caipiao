@@ -8,3 +8,6 @@ Payload/
 *.xcodeproj/
 __pycache__/
 *.pyc
+vault_backups/
+.vault_config.json
+*Vault*.json

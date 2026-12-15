@@ -257,6 +257,46 @@ func runAllSuites() throws {
         try check(pCwl.count == 1 && pCwl[0].issue == "2026143" && pCwl[0].blue == 14, "CWL JSON")
     }
 
+    // 7. CloudVault & PurchaseAnalytics
+    try test("SavedTicket backward-compatible legacy JSON decoding") {
+        let legacyJSON = #"{"id":"11111111-2222-3333-4444-555555555555","createdAt":0,"targetIssue":"2026144","reds":[4,11,16,24,29,33],"blue":7,"multiplier":2,"style":"compositeOptimal","isPurchased":true,"note":"legacy"}"#
+        let ticket = try JSONDecoder().decode(SavedTicket.self, from: Data(legacyJSON.utf8))
+        try check(ticket.multiplier == 2 && ticket.source == .recommended && !ticket.isDeleted, "legacy decode defaults")
+    }
+
+    try test("VaultMerger deterministic merge & soft-delete tombstone preservation") {
+        let tid = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let t1 = Date(timeIntervalSince1970: 1_000_500)
+        let localT = SavedTicket(id: tid, createdAt: t0, updatedAt: t1, targetIssue: "2026144", reds: [4, 11, 16, 24, 29, 33], blue: 7, multiplier: 3, isPurchased: true, isDeleted: true)
+        let remoteT = SavedTicket(id: tid, createdAt: t0, updatedAt: t0, targetIssue: "2026144", reds: [4, 11, 16, 24, 29, 33], blue: 7, multiplier: 1, isPurchased: true, isDeleted: false)
+        let extraT = SavedTicket(createdAt: t1, updatedAt: t1, targetIssue: "2026144", reds: [1, 2, 3, 4, 5, 6], blue: 8, isPurchased: true)
+        let merged = VaultMerger.merge(
+            local: VaultSnapshot(updatedAt: t1, tickets: [localT]),
+            remote: VaultSnapshot(updatedAt: t0, tickets: [remoteT, extraT])
+        )
+        try check(merged.tickets.count == 2 && merged.tickets.first(where: { $0.id == tid })?.isDeleted == true, "tombstone wins")
+        let ledger = PrizeEvaluator.computeLedger(tickets: merged.tickets, budgetConfig: merged.budgetConfig)
+        try check(ledger.totalPurchasedBets == 1, "deleted ticket excluded from ledger")
+    }
+
+    try test("MultiplierTaxAdvisor 3x tax-free vs 4x tax cliff warning") {
+        let a3 = MultiplierTaxAdvisor.evaluate(multiplier: 3)
+        let a4 = MultiplierTaxAdvisor.evaluate(multiplier: 4)
+        try check(!a3.thirdPrizeTaxTriggered && a3.thirdPrizeNet == 9_000 && a3.warningMessage == nil, "3x tax-free")
+        try check(a4.thirdPrizeTaxTriggered && a4.thirdPrizeNet == 9_600 && a4.warningMessage != nil, "4x tax cliff warning")
+    }
+
+    try test("PurchaseAnalytics attribution, probability baseline & birthday bias") {
+        let d1 = DrawRecord(issue: "2026143", date: "2026-12-13", reds: [7, 15, 17, 21, 27, 30], blue: 14, poolAmount: 1_264_834_671)
+        let t1 = SavedTicket(targetIssue: "2026143", reds: [2, 6, 8, 15, 18, 28], blue: 14, multiplier: 2, source: .manual, policyVersionTag: "v1.0", isPurchased: true)
+        let tDel = SavedTicket(targetIssue: "2026143", reds: [1, 2, 3, 4, 5, 6], blue: 1, multiplier: 5, isPurchased: true, isDeleted: true)
+        let report = PurchaseAnalytics.analyze(tickets: [t1, tDel], draws: [d1])
+        try check(report.totalPurchasedTickets == 1 && report.totalPurchasedBets == 2, "counts active purchased")
+        try check(report.avgRedHits == 1.0 && report.blueHitRate == 1.0 && report.totalNetWon == 10.0, "prize & hit attribution")
+        try check(report.personalBias.allBirthdayTicketRatio == 1.0, "birthday bias flagged")
+    }
+
     print("ALL \(passed) TESTS PASSED!")
 }
 
@@ -291,11 +331,38 @@ func runRealSeedAudit(path: String) throws {
     }
 }
 
+func runVaultAnalysis(vaultPath: String, seedPath: String, outMarkdownPath: String?) throws {
+    let vaultData = try Data(contentsOf: URL(fileURLWithPath: vaultPath))
+    let vault = try VaultSnapshot.makeDecoder().decode(VaultSnapshot.self, from: vaultData)
+    let seedData = try Data(contentsOf: URL(fileURLWithPath: seedPath))
+    let draws = HistoryParser.parseJSON(HistoryParser.decodeData(seedData))
+
+    let md = PurchaseAnalytics.renderMarkdownReport(vault: vault, draws: draws)
+    if let outMarkdownPath {
+        try md.write(to: URL(fileURLWithPath: outMarkdownPath), atomically: true, encoding: .utf8)
+        print("Report written to \(outMarkdownPath)")
+    } else {
+        print(md)
+    }
+}
+
 do {
-    try runAllSuites()
     let args = CommandLine.arguments
-    if let auditIdx = args.firstIndex(of: "--audit"), auditIdx + 1 < args.count {
-        try runRealSeedAudit(path: args[auditIdx + 1])
+    if let vIdx = args.firstIndex(of: "--analyze-vault"), vIdx + 2 < args.count {
+        let vaultPath = args[vIdx + 1]
+        let seedPath = args[vIdx + 2]
+        let outPath: String?
+        if let oIdx = args.firstIndex(of: "--out-md"), oIdx + 1 < args.count {
+            outPath = args[oIdx + 1]
+        } else {
+            outPath = nil
+        }
+        try runVaultAnalysis(vaultPath: vaultPath, seedPath: seedPath, outMarkdownPath: outPath)
+    } else {
+        try runAllSuites()
+        if let auditIdx = args.firstIndex(of: "--audit"), auditIdx + 1 < args.count {
+            try runRealSeedAudit(path: args[auditIdx + 1])
+        }
     }
 } catch {
     fputs("\(error)\n", stderr)

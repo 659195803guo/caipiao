@@ -196,8 +196,8 @@ public struct UserGuideView: View {
             tabDescRow(icon: "sparkles", color: AppTheme.textPrimary(scheme), name: "1. 推荐", desc: "黑卡看最新开奖与 2026 福运奖开关，2×2 卡片看随机性/策略/EV，切换 4 大流派、重新采样、复制或入本。")
             tabDescRow(icon: "chart.bar.xaxis", color: AppTheme.textPrimary(scheme), name: "2. 实验室", desc: "全量随机性审计、红蓝频次柱状图、KM 右删失遗漏生存曲线、528 对共现网络，以及 2026 平分制 EV 滑尺仿真器。")
             tabDescRow(icon: "viewfinder", color: AppTheme.textPrimary(scheme), name: "3. 体检", desc: "点选 6 红 + 1 蓝（或点「随机补齐」），立即测出反大众拥挤分、3500+ 期历史原号撞车检查与 10 项形态诊断。")
-            tabDescRow(icon: "ticket", color: AppTheme.textPrimary(scheme), name: "4. 选号本", desc: "立体卡包看累计中奖/投入/净盈亏；点「上限 · 调整」管住月预算；一键验奖并高亮显示命中球。")
-            tabDescRow(icon: "waveform.path.ecg", color: AppTheme.textPrimary(scheme), name: "5. 进化", desc: "查看 6 维专家权重与版本回滚、跑 500 期防未来函数回测、切国内镜像/导入导出、设深浅主题与周二四日 21:30 提醒。")
+            tabDescRow(icon: "ticket", color: AppTheme.textPrimary(scheme), name: "4. 选号本", desc: "立体卡包看累计中奖/投入/净盈亏；右上角「+ 录单」支持 1~99 倍与个税悬崖预警，「研究」看实盘概率归因与偏误体检；票根直接调倍与验奖。")
+            tabDescRow(icon: "waveform.path.ecg", color: AppTheme.textPrimary(scheme), name: "5. 进化", desc: "含「软件无线更新 (AltStore OTA)」、GitHub 私有库 / iCloud 双向云同步、500 期 Walk-Forward 回测、国内抓数源、主题与 21:30 提醒。")
         }
         .bentoCard()
     }

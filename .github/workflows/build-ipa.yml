@@ -5,6 +5,9 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-ipa:
     runs-on: macos-15-intel
@@ -22,6 +25,18 @@ jobs:
         run: |
           python3 scripts/fetch_ssq_seed.py --allow-baseline-fallback || true
           python3 scripts/fetch_ssq_seed.py --validate-only
+
+      - name: Bump build number for AltStore OTA
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("SSQApp/project.yml")
+          text = p.read_text(encoding="utf-8")
+          build = "${{ github.run_number }}"
+          text = text.replace('CURRENT_PROJECT_VERSION: "1"', f'CURRENT_PROJECT_VERSION: "{build}"')
+          text = text.replace('CFBundleVersion: "1"', f'CFBundleVersion: "{build}"')
+          p.write_text(text, encoding="utf-8")
+          PY
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -44,11 +59,83 @@ jobs:
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             build
 
-      - name: Package unsigned .ipa for SideStore
+      - name: Package unsigned .ipa
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/SSQQuant.app Payload/
           zip -r -y SSQQuant.ipa Payload
+
+      - name: Generate AltStore OTA source JSON
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from datetime import datetime, timezone
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          run_num = os.environ["GITHUB_RUN_NUMBER"]
+          version = "1.2.0"
+          tag = f"v1.2.{run_num}"
+          ipa_size = os.path.getsize("SSQQuant.ipa")
+          date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+          try:
+              commit_msg = subprocess.check_output(
+                  ["git", "log", "-1", "--pretty=%s"], text=True
+              ).strip()
+          except Exception:
+              commit_msg = "Routine SSQQuant build"
+
+          source = {
+              "name": "SSQQuant Personal Source",
+              "identifier": "com.personal.ssqquant.source",
+              "sourceURL": f"https://github.com/{repo}/releases/download/latest/altstore-source.json",
+              "apps": [
+                  {
+                      "name": "SSQQuant",
+                      "bundleIdentifier": "com.personal.ssqquant.app",
+                      "developerName": "659195803guo",
+                      "subtitle": "双色球定量研究与自进化选号",
+                      "localizedDescription": "面向 iPhone 17 Pro 的双色球定量研究、2026 福运奖规则验奖、反拥挤 EV 与免费云同步。",
+                      "iconURL": f"https://raw.githubusercontent.com/{repo}/main/SSQApp/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+                      "tintColor": "#10B981",
+                      "category": "utilities",
+                      "versions": [
+                          {
+                              "version": version,
+                              "buildVersion": run_num,
+                              "date": date_str,
+                              "localizedDescription": f"{commit_msg} (Build {run_num})",
+                              "downloadURL": f"https://github.com/{repo}/releases/download/{tag}/SSQQuant.ipa",
+                              "size": ipa_size,
+                              "minOSVersion": "17.0"
+                          }
+                      ]
+                  }
+              ]
+          }
+          with open("altstore-source.json", "w", encoding="utf-8") as f:
+              json.dump(source, f, ensure_ascii=False, indent=2)
+          PY
+
+      - name: Publish GitHub Release & AltStore OTA feed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.2.${{ github.run_number }}"
+          gh release create "$TAG" SSQQuant.ipa \
+            --title "SSQQuant $TAG" \
+            --notes "Automated build ${{ github.run_number }} (${{ github.sha }})" \
+            || gh release upload "$TAG" SSQQuant.ipa --clobber
+
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest SSQQuant.ipa altstore-source.json \
+              --title "SSQQuant Latest OTA" \
+              --notes "Rolling AltStore OTA source feed for SSQQuant"
+          else
+            gh release upload latest SSQQuant.ipa altstore-source.json --clobber
+          fi
 
       - name: Upload SSQQuant.ipa artifact
         uses: actions/upload-artifact@v4

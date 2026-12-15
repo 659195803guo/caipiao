@@ -92,6 +92,9 @@ public struct InspectorView: View {
                             blue: selectedBlue,
                             style: nil,
                             isPurchased: false,
+                            source: .manual,
+                            antiCrowdingScoreAtEntry: report.antiCrowdingScore,
+                            structureScoreAtEntry: report.structureScore,
                             note: "体检收藏"
                         )
                     } label: {
@@ -109,6 +112,9 @@ public struct InspectorView: View {
                             blue: selectedBlue,
                             style: nil,
                             isPurchased: true,
+                            source: .manual,
+                            antiCrowdingScoreAtEntry: report.antiCrowdingScore,
+                            structureScoreAtEntry: report.structureScore,
                             note: "体检记账"
                         )
                     } label: {

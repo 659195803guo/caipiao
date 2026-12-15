@@ -8,6 +8,7 @@ import UIKit
 public struct RecommendView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.openURL) private var openURL
     @State private var showUserGuide = false
     public var onOpenInspector: () -> Void
 
@@ -19,6 +20,9 @@ public struct RecommendView: View {
         ScrollView {
             VStack(spacing: 16) {
                 headerBar
+                if let update = appState.availableUpdate, !appState.updateBannerDismissed {
+                    updateBanner(update)
+                }
                 obsidianHeroCard
                 bentoOverviewGrid
                 styleSelectorRow
@@ -78,6 +82,56 @@ public struct RecommendView: View {
                 }
             }
         }
+    }
+
+    private func updateBanner(_ update: AppUpdateInfo) -> some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(AppTheme.emerald)
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("发现新版本 v\(update.version) (Build \(update.buildVersion))")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(AppTheme.textPrimary(scheme))
+                Text(update.changelog)
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.textSecondary(scheme))
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button("一键更新") {
+                Haptics.medium()
+                if let url = AppUpdateService.altStoreInstallURL(
+                    for: update.downloadURL,
+                    mirrorPrefix: appState.config.updateMirrorPrefix
+                ) {
+                    openURL(url)
+                }
+            }
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(AppTheme.emerald))
+
+            Button {
+                appState.updateBannerDismissed = true
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(AppTheme.textSecondary(scheme))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(AppTheme.emeraldSoft)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(AppTheme.emerald.opacity(0.35), lineWidth: 1)
+                )
+        )
     }
 
     private var obsidianHeroCard: some View {
@@ -325,7 +379,10 @@ public struct RecommendView: View {
                                 reds: ticket.reds,
                                 blue: ticket.blue,
                                 style: ticket.style,
-                                isPurchased: false
+                                isPurchased: false,
+                                source: .recommended,
+                                antiCrowdingScoreAtEntry: ticket.antiCrowdingScore,
+                                structureScoreAtEntry: ticket.structureScore
                             )
                         } label: {
                             Text("入本")

@@ -8,6 +8,8 @@ public struct TicketBookView: View {
 
     @State private var showBudgetEditor = false
     @State private var draftBudget: Double = 200.0
+    @State private var showAddPurchase = false
+    @State private var showAnalytics = false
 
     public init() {}
 
@@ -20,7 +22,7 @@ public struct TicketBookView: View {
                     showBudgetEditor = true
                 }
 
-                if appState.savedTickets.isEmpty {
+                if appState.visibleSavedTickets.isEmpty {
                     emptyCard
                 } else {
                     ticketsSection
@@ -33,6 +35,12 @@ public struct TicketBookView: View {
         .scrollIndicators(.hidden)
         .sheet(isPresented: $showBudgetEditor) {
             budgetSheet
+        }
+        .sheet(isPresented: $showAddPurchase) {
+            AddPurchaseSheet()
+        }
+        .sheet(isPresented: $showAnalytics) {
+            PurchaseAnalyticsView()
         }
     }
 
@@ -48,18 +56,49 @@ public struct TicketBookView: View {
                     .foregroundStyle(AppTheme.textPrimary(scheme))
             }
             Spacer()
-            Button {
-                Haptics.light()
-                appState.autoVerifySavedTickets()
-                appState.showToast("已按最新开奖与 2026 规则核对")
-            } label: {
-                Text("一键验奖")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppTheme.textPrimary(scheme))
-                    .padding(.horizontal, 12)
+            HStack(spacing: 6) {
+                Button {
+                    Haptics.light()
+                    showAnalytics = true
+                } label: {
+                    Text("研究")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(AppTheme.card(scheme)))
+                        .overlay(Capsule().strokeBorder(AppTheme.border(scheme), lineWidth: 1))
+                }
+
+                Button {
+                    Haptics.light()
+                    appState.autoVerifySavedTickets()
+                    appState.showToast("已按最新开奖与 2026 规则核对")
+                } label: {
+                    Text("验奖")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(AppTheme.card(scheme)))
+                        .overlay(Capsule().strokeBorder(AppTheme.border(scheme), lineWidth: 1))
+                }
+
+                Button {
+                    Haptics.medium()
+                    showAddPurchase = true
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "plus")
+                            .font(.caption.weight(.bold))
+                        Text("录单")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(AppTheme.primaryCTAForeground(scheme))
+                    .padding(.horizontal, 11)
                     .padding(.vertical, 8)
-                    .background(Capsule().fill(AppTheme.card(scheme)))
-                    .overlay(Capsule().strokeBorder(AppTheme.border(scheme), lineWidth: 1))
+                    .background(Capsule().fill(AppTheme.primaryCTA(scheme)))
+                }
             }
         }
     }
@@ -85,17 +124,26 @@ public struct TicketBookView: View {
     private var ticketsSection: some View {
         let drawMap = Dictionary(uniqueKeysWithValues: appState.draws.map { ($0.issue, $0) })
         return VStack(spacing: 12) {
-            ForEach(appState.savedTickets) { ticket in
+            ForEach(appState.visibleSavedTickets) { ticket in
                 let matchedDraw = drawMap[ticket.targetIssue]
                 let hitRedSet = Set(matchedDraw?.reds ?? [])
                 let hitBlue = matchedDraw?.blue == ticket.blue
 
-                PerforatedTicketContainer(notchYFraction: 0.58) {
+                PerforatedTicketContainer(notchYFraction: 0.56) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("第 \(ticket.targetIssue) 期 · \(ticket.style?.shortTitle ?? "自选")")
+                            Text("第 \(ticket.targetIssue) 期 · \(ticket.style?.shortTitle ?? ticket.source.rawValue)")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(AppTheme.textPrimary(scheme))
+                            if let tag = ticket.policyVersionTag {
+                                Text(tag)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .monoNumeric()
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(AppTheme.cardElevated(scheme)))
+                                    .foregroundStyle(AppTheme.textSecondary(scheme))
+                            }
                             Spacer()
                             prizeBadge(for: ticket)
                         }
@@ -119,17 +167,35 @@ public struct TicketBookView: View {
                                 isHighlightedHit: hitBlue
                             )
                         }
+
+                        if !ticket.note.isEmpty || ticket.antiCrowdingScoreAtEntry != nil {
+                            HStack(spacing: 8) {
+                                if let ac = ticket.antiCrowdingScoreAtEntry {
+                                    Text(String(format: "反拥挤 %.0f 分", ac))
+                                        .font(.caption2)
+                                        .monoNumeric()
+                                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                                }
+                                if !ticket.note.isEmpty {
+                                    Text(ticket.note)
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
                     }
                 } bottomContent: {
-                    HStack {
+                    HStack(spacing: 8) {
                         Button {
                             appState.togglePurchased(ticketID: ticket.id)
                         } label: {
-                            HStack(spacing: 5) {
+                            HStack(spacing: 4) {
                                 Image(systemName: ticket.isPurchased ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(ticket.isPurchased ? AppTheme.emerald : AppTheme.textSecondary(scheme))
-                                Text(ticket.isPurchased ? "已实买 (¥\(Int(ticket.betCost)))" : "仅收藏")
+                                Text(ticket.isPurchased ? "实买 ¥\(Int(ticket.betCost))" : "仅收藏")
                                     .font(.caption.weight(.semibold))
+                                    .monoNumeric()
                                     .foregroundStyle(AppTheme.textPrimary(scheme))
                             }
                         }
@@ -137,15 +203,44 @@ public struct TicketBookView: View {
 
                         Spacer()
 
+                        HStack(spacing: 4) {
+                            Button {
+                                appState.updateTicketMultiplier(ticketID: ticket.id, multiplier: ticket.multiplier - 1)
+                            } label: {
+                                Image(systemName: "minus")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .frame(width: 22, height: 22)
+                                    .background(Circle().fill(AppTheme.cardElevated(scheme)))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(ticket.multiplier <= 1)
+
+                            Text("\(ticket.multiplier)倍")
+                                .font(.caption2.weight(.bold))
+                                .monoNumeric()
+                                .foregroundStyle(ticket.multiplier >= 4 ? AppTheme.amber : AppTheme.textPrimary(scheme))
+                                .frame(minWidth: 30)
+
+                            Button {
+                                appState.updateTicketMultiplier(ticketID: ticket.id, multiplier: ticket.multiplier + 1)
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .frame(width: 22, height: 22)
+                                    .background(Circle().fill(AppTheme.cardElevated(scheme)))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(ticket.multiplier >= 99)
+                        }
+
                         Button(role: .destructive) {
                             appState.deleteTicket(ticketID: ticket.id)
                         } label: {
-                            Text("删除")
-                                .font(.caption.weight(.medium))
+                            Image(systemName: "trash")
+                                .font(.caption2)
                                 .foregroundStyle(AppTheme.textSecondary(scheme))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(Capsule().fill(AppTheme.cardElevated(scheme)))
+                                .padding(7)
+                                .background(Circle().fill(AppTheme.cardElevated(scheme)))
                         }
                         .buttonStyle(.plain)
                     }

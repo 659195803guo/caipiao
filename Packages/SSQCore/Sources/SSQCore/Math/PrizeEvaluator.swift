@@ -68,7 +68,7 @@ public enum PrizeEvaluator {
         budgetConfig: MonthlyBudgetConfig,
         referenceDate: Date = Date()
     ) -> LedgerSummary {
-        let purchased = tickets.filter(\.isPurchased)
+        let purchased = tickets.filter { !$0.isDeleted && $0.isPurchased }
         let cal = Calendar(identifier: .gregorian)
         let curComps = cal.dateComponents([.year, .month], from: referenceDate)
 

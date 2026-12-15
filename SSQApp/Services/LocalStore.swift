@@ -17,6 +17,7 @@ public final class LocalStore: Sendable {
     private static let ticketsFileName = "ssq_tickets_v2.json"
     private static let policiesFileName = "ssq_policies_v2.json"
     private static let configFileName = "ssq_config_v2.json"
+    private static let journalFileName = "ssq_journal_v2.json"
     private static let widgetSnapshotName = "widget_snapshot.json"
 
     public struct AppConfig: Codable, Sendable, Equatable {
@@ -27,6 +28,26 @@ public final class LocalStore: Sendable {
         public var budgetConfig: MonthlyBudgetConfig
         public var notificationsEnabled: Bool
         public var activePolicyID: UUID?
+        public var cloudRepoOwner: String
+        public var cloudRepoName: String
+        public var cloudFilePath: String
+        public var autoCloudSyncEnabled: Bool
+        public var updateMirrorPrefix: String
+
+        private enum CodingKeys: String, CodingKey {
+            case preferredSource
+            case mirrorURL
+            case algorithm
+            case themeMode
+            case budgetConfig
+            case notificationsEnabled
+            case activePolicyID
+            case cloudRepoOwner
+            case cloudRepoName
+            case cloudFilePath
+            case autoCloudSyncEnabled
+            case updateMirrorPrefix
+        }
 
         public init(
             preferredSource: FetchSourceKind = .direct500,
@@ -35,7 +56,12 @@ public final class LocalStore: Sendable {
             themeMode: ThemeModePreference = .system,
             budgetConfig: MonthlyBudgetConfig = MonthlyBudgetConfig(monthlyLimitYuan: 200),
             notificationsEnabled: Bool = false,
-            activePolicyID: UUID? = nil
+            activePolicyID: UUID? = nil,
+            cloudRepoOwner: String = "659195803guo",
+            cloudRepoName: String = "caipiao-vault",
+            cloudFilePath: String = "vault/ssq_vault.json",
+            autoCloudSyncEnabled: Bool = false,
+            updateMirrorPrefix: String = ""
         ) {
             self.preferredSource = preferredSource
             self.mirrorURL = mirrorURL
@@ -44,6 +70,27 @@ public final class LocalStore: Sendable {
             self.budgetConfig = budgetConfig
             self.notificationsEnabled = notificationsEnabled
             self.activePolicyID = activePolicyID
+            self.cloudRepoOwner = cloudRepoOwner
+            self.cloudRepoName = cloudRepoName
+            self.cloudFilePath = cloudFilePath
+            self.autoCloudSyncEnabled = autoCloudSyncEnabled
+            self.updateMirrorPrefix = updateMirrorPrefix
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.preferredSource = try c.decodeIfPresent(FetchSourceKind.self, forKey: .preferredSource) ?? .direct500
+            self.mirrorURL = try c.decodeIfPresent(String.self, forKey: .mirrorURL) ?? ""
+            self.algorithm = try c.decodeIfPresent(OptimizationAlgorithm.self, forKey: .algorithm) ?? .regularizedHedge
+            self.themeMode = try c.decodeIfPresent(ThemeModePreference.self, forKey: .themeMode) ?? .system
+            self.budgetConfig = try c.decodeIfPresent(MonthlyBudgetConfig.self, forKey: .budgetConfig) ?? MonthlyBudgetConfig(monthlyLimitYuan: 200)
+            self.notificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? false
+            self.activePolicyID = try c.decodeIfPresent(UUID.self, forKey: .activePolicyID)
+            self.cloudRepoOwner = try c.decodeIfPresent(String.self, forKey: .cloudRepoOwner) ?? "659195803guo"
+            self.cloudRepoName = try c.decodeIfPresent(String.self, forKey: .cloudRepoName) ?? "caipiao-vault"
+            self.cloudFilePath = try c.decodeIfPresent(String.self, forKey: .cloudFilePath) ?? "vault/ssq_vault.json"
+            self.autoCloudSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoCloudSyncEnabled) ?? false
+            self.updateMirrorPrefix = try c.decodeIfPresent(String.self, forKey: .updateMirrorPrefix) ?? ""
         }
     }
 
@@ -116,6 +163,14 @@ public final class LocalStore: Sendable {
 
     public func saveConfig(_ config: AppConfig) {
         writeJSON(config, fileName: Self.configFileName, to: baseDirectory)
+    }
+
+    public func loadJournal() -> [EvolutionJournalEntry] {
+        readJSON(Self.journalFileName, from: baseDirectory) ?? []
+    }
+
+    public func saveJournal(_ journal: [EvolutionJournalEntry]) {
+        writeJSON(journal, fileName: Self.journalFileName, to: baseDirectory)
     }
 
     public func writeWidgetSnapshot(_ snapshot: WidgetSharedSnapshot) {

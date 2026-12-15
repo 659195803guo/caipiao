@@ -4,6 +4,9 @@ import SSQCore
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @MainActor
 @Observable
@@ -17,18 +20,29 @@ public final class AppState {
     public var savedTickets: [SavedTicket] = []
     public var policies: [PolicyVersion] = [.initial]
     public var activePolicy: PolicyVersion = .initial
+    public var journal: [EvolutionJournalEntry] = []
     public var backtestReport: WalkForwardReport?
 
     public var config: LocalStore.AppConfig = LocalStore.AppConfig()
     public var isSyncing: Bool = false
     public var isBacktesting: Bool = false
+    public var isCloudSyncing: Bool = false
+    public var lastCloudSyncAt: Date?
+    public var availableUpdate: AppUpdateInfo?
+    public var isCheckingUpdate: Bool = false
+    public var updateBannerDismissed: Bool = false
     public var toastMessage: String?
 
     private let store = LocalStore()
     private let fetcher = DirectFetcher()
+    private let cloudService = CloudVaultService()
+    private let updateService = AppUpdateService()
 
     public init() {
         loadInitialData()
+        Task { [weak self] in
+            await self?.checkForAppUpdate(silent: true)
+        }
     }
 
     public var latestDraw: DrawRecord? { draws.first }
@@ -42,8 +56,30 @@ public final class AppState {
         latestDraw?.isSpecialProvisionActive ?? false
     }
 
+    public var visibleSavedTickets: [SavedTicket] {
+        savedTickets.filter { !$0.isDeleted }
+    }
+
     public var ledgerSummary: LedgerSummary {
         PrizeEvaluator.computeLedger(tickets: savedTickets, budgetConfig: config.budgetConfig)
+    }
+
+    public var purchaseAnalytics: PurchaseAnalyticsReport {
+        PurchaseAnalytics.analyze(tickets: savedTickets, draws: draws)
+    }
+
+    public var currentDeviceName: String {
+        #if canImport(UIKit)
+        return UIDevice.current.name
+        #else
+        return "iPhone"
+        #endif
+    }
+
+    public var hasCloudTokenConfigured: Bool {
+        !(KeychainHelper.load() ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !config.cloudRepoOwner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !config.cloudRepoName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public func loadInitialData() {
@@ -56,6 +92,7 @@ public final class AppState {
             self.activePolicy = policies.last ?? .initial
         }
         self.savedTickets = store.loadTickets()
+        self.journal = store.loadJournal()
         self.draws = store.loadDrawsWithSeedFallback()
         recomputeAllEngines()
     }
@@ -162,41 +199,73 @@ public final class AppState {
         style: RecommendationStyle?,
         isPurchased: Bool,
         multiplier: Int = 1,
+        targetIssue: String? = nil,
+        source: TicketSource? = nil,
+        antiCrowdingScoreAtEntry: Double? = nil,
+        structureScoreAtEntry: Double? = nil,
         note: String = ""
     ) {
+        let resolvedIssue = (targetIssue?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? nextExpectedIssue
+        let now = Date()
         let ticket = SavedTicket(
-            targetIssue: nextExpectedIssue,
+            createdAt: now,
+            updatedAt: now,
+            targetIssue: resolvedIssue,
             reds: reds.sorted(),
             blue: blue,
             multiplier: multiplier,
             style: style,
+            source: source ?? (style != nil ? .recommended : .manual),
+            policyVersionTag: activePolicy.versionTag,
+            antiCrowdingScoreAtEntry: antiCrowdingScoreAtEntry,
+            structureScoreAtEntry: structureScoreAtEntry,
             isPurchased: isPurchased,
+            isDeleted: false,
             note: note
         )
         savedTickets.insert(ticket, at: 0)
         autoVerifySavedTickets()
         store.saveTickets(savedTickets)
         Haptics.success()
-        showToast(isPurchased ? "已记入实买账本（第 \(ticket.targetIssue) 期）" : "已收藏到选号本")
+        showToast(isPurchased ? "已记入实买账本（第 \(ticket.targetIssue) 期 · \(ticket.multiplier)倍）" : "已收藏到选号本")
+        triggerAutoCloudSyncIfEnabled()
+    }
+
+    public func updateTicketMultiplier(ticketID: UUID, multiplier: Int) {
+        guard let idx = savedTickets.firstIndex(where: { $0.id == ticketID }) else { return }
+        let clamped = max(1, min(99, multiplier))
+        guard savedTickets[idx].multiplier != clamped else { return }
+        savedTickets[idx].multiplier = clamped
+        savedTickets[idx].updatedAt = Date()
+        savedTickets[idx].verifiedPrize = nil
+        autoVerifySavedTickets()
+        store.saveTickets(savedTickets)
+        Haptics.selection()
+        triggerAutoCloudSyncIfEnabled()
     }
 
     public func togglePurchased(ticketID: UUID) {
         guard let idx = savedTickets.firstIndex(where: { $0.id == ticketID }) else { return }
         savedTickets[idx].isPurchased.toggle()
+        savedTickets[idx].updatedAt = Date()
         store.saveTickets(savedTickets)
         Haptics.light()
+        triggerAutoCloudSyncIfEnabled()
     }
 
     public func deleteTicket(ticketID: UUID) {
-        savedTickets.removeAll { $0.id == ticketID }
+        guard let idx = savedTickets.firstIndex(where: { $0.id == ticketID }) else { return }
+        savedTickets[idx].isDeleted = true
+        savedTickets[idx].updatedAt = Date()
         store.saveTickets(savedTickets)
         Haptics.light()
+        triggerAutoCloudSyncIfEnabled()
     }
 
     public func autoVerifySavedTickets() {
         let drawMap = Dictionary(uniqueKeysWithValues: draws.map { ($0.issue, $0) })
         var changed = false
-        for i in savedTickets.indices {
+        for i in savedTickets.indices where !savedTickets[i].isDeleted {
             if let draw = drawMap[savedTickets[i].targetIssue] {
                 let evaluated = PrizeEvaluator.evaluate(
                     ticketReds: savedTickets[i].reds,
@@ -239,27 +308,179 @@ public final class AppState {
     }
 
     public func applyCandidatePolicy(_ candidate: PolicyVersion) {
+        let prevTag = activePolicy.versionTag
+        let analytics = purchaseAnalytics
+        let entry = EvolutionJournalEntry(
+            action: .upgrade,
+            fromVersion: prevTag,
+            toVersion: candidate.versionTag,
+            summary: candidate.note,
+            livePurchasedBets: analytics.totalPurchasedBets,
+            avgAntiCrowdingScore: analytics.totalPurchasedTickets > 0 ? analytics.avgAntiCrowdingScore : nil,
+            deviceName: currentDeviceName
+        )
+        journal.insert(entry, at: 0)
         policies.append(candidate)
         activePolicy = candidate
         config.activePolicyID = candidate.id
+        store.saveJournal(journal)
         store.savePolicies(policies)
         store.saveConfig(config)
         recomputeAllEngines()
         Haptics.success()
         showToast("已升级至策略 \(candidate.versionTag)")
+        triggerAutoCloudSyncIfEnabled()
     }
 
     public func rollbackPolicy(to policy: PolicyVersion) {
+        let prevTag = activePolicy.versionTag
+        let analytics = purchaseAnalytics
+        let entry = EvolutionJournalEntry(
+            action: .rollback,
+            fromVersion: prevTag,
+            toVersion: policy.versionTag,
+            summary: "手动回滚策略版本",
+            livePurchasedBets: analytics.totalPurchasedBets,
+            avgAntiCrowdingScore: analytics.totalPurchasedTickets > 0 ? analytics.avgAntiCrowdingScore : nil,
+            deviceName: currentDeviceName
+        )
+        journal.insert(entry, at: 0)
         activePolicy = policy
         config.activePolicyID = policy.id
+        store.saveJournal(journal)
         store.saveConfig(config)
         recomputeAllEngines()
         Haptics.medium()
         showToast("已安全回滚至策略 \(policy.versionTag)")
+        triggerAutoCloudSyncIfEnabled()
     }
 
     public func saveConfigChanges() {
         store.saveConfig(config)
+    }
+
+    // MARK: - 免费双轨云端保险库同步
+
+    public func buildVaultSnapshot() -> VaultSnapshot {
+        VaultSnapshot(
+            schemaVersion: 1,
+            updatedAt: Date(),
+            deviceName: currentDeviceName,
+            tickets: savedTickets,
+            policies: policies,
+            activePolicyID: activePolicy.id,
+            budgetConfig: config.budgetConfig,
+            journal: journal
+        )
+    }
+
+    public func applyMergedVault(_ merged: VaultSnapshot) {
+        self.savedTickets = merged.tickets
+        self.policies = merged.policies.isEmpty ? [.initial] : merged.policies
+        if let aid = merged.activePolicyID,
+           let matched = self.policies.first(where: { $0.id == aid }) {
+            self.activePolicy = matched
+        } else {
+            self.activePolicy = self.policies.last ?? .initial
+        }
+        self.config.activePolicyID = self.activePolicy.id
+        self.config.budgetConfig = merged.budgetConfig
+        self.journal = merged.journal
+
+        autoVerifySavedTickets()
+        store.saveTickets(self.savedTickets)
+        store.savePolicies(self.policies)
+        store.saveJournal(self.journal)
+        store.saveConfig(self.config)
+        recomputeAllEngines()
+    }
+
+    public func syncCloudVault(manual: Bool) async {
+        guard !isCloudSyncing else { return }
+        let token = (KeychainHelper.load() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let repoConfig = CloudRepoConfig(
+            owner: config.cloudRepoOwner,
+            repo: config.cloudRepoName,
+            filePath: config.cloudFilePath
+        )
+        guard repoConfig.isConfigured, !token.isEmpty else {
+            if manual {
+                showToast("请先点击「配置私有库」填入仓库与 PAT")
+            }
+            return
+        }
+
+        isCloudSyncing = true
+        defer { isCloudSyncing = false }
+
+        do {
+            let outcome = try await cloudService.sync(
+                local: buildVaultSnapshot(),
+                config: repoConfig,
+                token: token
+            )
+            applyMergedVault(outcome.merged)
+            lastCloudSyncAt = Date()
+            if manual {
+                Haptics.success()
+                let activeCount = outcome.merged.tickets.filter { !$0.isDeleted }.count
+                showToast("云端同步完成：\(activeCount) 条记录，策略 \(activePolicy.versionTag)")
+            }
+        } catch {
+            if manual {
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    public func importVaultData(_ data: Data) {
+        do {
+            let remote = try VaultSnapshot.makeDecoder().decode(VaultSnapshot.self, from: data)
+            let merged = VaultMerger.merge(
+                local: buildVaultSnapshot(),
+                remote: remote,
+                deviceName: currentDeviceName
+            )
+            applyMergedVault(merged)
+            Haptics.success()
+            let activeCount = merged.tickets.filter { !$0.isDeleted }.count
+            showToast("已从文件合并：\(activeCount) 条选号、\(merged.policies.count) 个策略版本")
+        } catch {
+            showToast("导入失败：请确认选择的是 SSQQuantVault.json")
+        }
+    }
+
+    private func triggerAutoCloudSyncIfEnabled() {
+        guard config.autoCloudSyncEnabled, hasCloudTokenConfigured else { return }
+        Task { [weak self] in
+            await self?.syncCloudVault(manual: false)
+        }
+    }
+
+    // MARK: - App 内一键检查无线更新（AltStore OTA）
+
+    public func checkForAppUpdate(silent: Bool) async {
+        guard !isCheckingUpdate else { return }
+        isCheckingUpdate = true
+        defer { isCheckingUpdate = false }
+
+        do {
+            let info = try await updateService.checkLatest(mirrorPrefix: config.updateMirrorPrefix)
+            self.availableUpdate = info
+            if let info {
+                self.updateBannerDismissed = false
+                if !silent {
+                    Haptics.success()
+                    showToast("发现新版本 v\(info.version) (Build \(info.buildVersion))")
+                }
+            } else if !silent {
+                showToast("当前已是最新版本")
+            }
+        } catch {
+            if !silent {
+                showToast(error.localizedDescription)
+            }
+        }
     }
 
     public func exportDrawsJSON() -> String {

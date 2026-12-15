@@ -1,18 +1,29 @@
 import SwiftUI
 import Charts
+import UniformTypeIdentifiers
 import SSQCore
 #if canImport(UIKit)
 import UIKit
 #endif
 
-/// Tab 5：月度自我进化复盘 + Walk-Forward 因果回测沙盒 + 国内直连/镜像与系统设置
+/// Tab 5：月度自我进化复盘 + Walk-Forward 回测 + 无线更新 + 免费云端保险库 + 国内抓数设置
 public struct EvolutionSyncView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.openURL) private var openURL
 
     @State private var importText: String = ""
     @State private var showImportSheet = false
     @State private var showUserGuide = false
+    @State private var showCloudConfigSheet = false
+    @State private var showVaultExporter = false
+    @State private var showVaultImporter = false
+    @State private var vaultExportDoc = VaultJSONDocument(snapshot: VaultSnapshot())
+
+    @State private var draftOwner = ""
+    @State private var draftRepo = ""
+    @State private var draftFilePath = ""
+    @State private var draftPAT = ""
 
     public init() {}
 
@@ -22,6 +33,8 @@ public struct EvolutionSyncView: View {
             VStack(spacing: 16) {
                 headerRow
                 policyVersionCard
+                otaUpdateCard(config: $bindableState.config)
+                cloudVaultCard(config: $bindableState.config)
                 walkForwardSection
                 syncSourceSection(config: $bindableState.config)
                 preferencesSection(config: $bindableState.config)
@@ -36,6 +49,37 @@ public struct EvolutionSyncView: View {
         }
         .sheet(isPresented: $showUserGuide) {
             UserGuideView()
+        }
+        .sheet(isPresented: $showCloudConfigSheet) {
+            cloudConfigModal
+        }
+        .fileExporter(
+            isPresented: $showVaultExporter,
+            document: vaultExportDoc,
+            contentType: .json,
+            defaultFilename: "SSQQuantVault"
+        ) { result in
+            if case .success = result {
+                Haptics.success()
+                appState.showToast("已导出 SSQQuantVault.json（可存至 iCloud 云盘供 Mac 同步）")
+            }
+        }
+        .fileImporter(
+            isPresented: $showVaultImporter,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: url) {
+                    appState.importVaultData(data)
+                }
+            case .failure(let err):
+                appState.showToast("选择文件失败：\(err.localizedDescription)")
+            }
         }
     }
 
@@ -388,6 +432,244 @@ public struct EvolutionSyncView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { showImportSheet = false }
+                }
+            }
+        }
+    }
+
+    // MARK: - 软件无线更新 (AltStore OTA)
+
+    private func otaUpdateCard(config: Binding<LocalStore.AppConfig>) -> some View {
+        let cur = AppUpdateService.currentAppVersion()
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("软件无线更新（AltStore OTA）")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                    Text("当前 v\(cur.version) (Build \(cur.build)) · 无需插线或隔空投送")
+                        .font(.caption2)
+                        .monoNumeric()
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                }
+                Spacer()
+                Button {
+                    Task { await appState.checkForAppUpdate(silent: false) }
+                } label: {
+                    if appState.isCheckingUpdate {
+                        ProgressView()
+                    } else {
+                        Text("检查更新")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(AppTheme.cardElevated(scheme)))
+                            .foregroundStyle(AppTheme.textPrimary(scheme))
+                    }
+                }
+                .disabled(appState.isCheckingUpdate)
+            }
+
+            if let update = appState.availableUpdate {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("新版本可用：v\(update.version) (Build \(update.buildVersion))")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(AppTheme.emerald)
+                    Text(update.changelog)
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                    Button {
+                        Haptics.medium()
+                        if let url = AppUpdateService.altStoreInstallURL(
+                            for: update.downloadURL,
+                            mirrorPrefix: config.updateMirrorPrefix.wrappedValue
+                        ) {
+                            openURL(url)
+                        }
+                    } label: {
+                        Text("一键跳转 AltStore 无线更新")
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Capsule().fill(AppTheme.emerald))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AppTheme.emeraldSoft))
+            }
+
+            Button {
+                Haptics.light()
+                if let srcURL = AppUpdateService.altStoreSourceURL(mirrorPrefix: config.updateMirrorPrefix.wrappedValue) {
+                    openURL(srcURL)
+                }
+            } label: {
+                HStack {
+                    Image(systemName: "arrow.down.app")
+                    Text("订阅 AltStore 专属更新源（仅需点一次）")
+                }
+                .font(.caption.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(Capsule().fill(AppTheme.cardElevated(scheme)))
+                .foregroundStyle(AppTheme.textPrimary(scheme))
+            }
+
+            TextField("可选下载加速前缀 (https://... ，无代理时可填)", text: config.updateMirrorPrefix)
+                .textFieldStyle(.roundedBorder)
+                .font(.caption2)
+                .autocorrectionDisabled()
+                .onSubmit { appState.saveConfigChanges() }
+        }
+        .bentoCard()
+    }
+
+    // MARK: - 免费双轨云端保险库与电脑端衔接
+
+    private func cloudVaultCard(config: Binding<LocalStore.AppConfig>) -> some View {
+        let configured = appState.hasCloudTokenConfigured
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("免费云端保险库与电脑端衔接")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                    Text(configured ? "私有库 \(config.cloudRepoOwner.wrappedValue)/\(config.cloudRepoName.wrappedValue) 已就绪" : "支持 GitHub 私有库静默同步 + iCloud 云盘导出")
+                        .font(.caption2)
+                        .foregroundStyle(configured ? AppTheme.emerald : AppTheme.textSecondary(scheme))
+                }
+                Spacer()
+                Button("配置私有库") {
+                    draftOwner = config.cloudRepoOwner.wrappedValue
+                    draftRepo = config.cloudRepoName.wrappedValue
+                    draftFilePath = config.cloudFilePath.wrappedValue
+                    draftPAT = KeychainHelper.load() ?? ""
+                    showCloudConfigSheet = true
+                }
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(AppTheme.cardElevated(scheme)))
+                .foregroundStyle(AppTheme.textPrimary(scheme))
+            }
+
+            Toggle("录单 / 策略升级后自动云同步", isOn: config.autoCloudSyncEnabled)
+                .font(.caption)
+                .onChange(of: config.autoCloudSyncEnabled.wrappedValue) { _, _ in
+                    appState.saveConfigChanges()
+                }
+
+            Button {
+                Task { await appState.syncCloudVault(manual: true) }
+            } label: {
+                HStack {
+                    if appState.isCloudSyncing {
+                        ProgressView().tint(AppTheme.primaryCTAForeground(scheme))
+                    } else {
+                        Image(systemName: "icloud.and.arrow.up")
+                    }
+                    Text(appState.isCloudSyncing ? "双向合并同步中..." : "一键云端双向同步（选号本 + 策略日志）")
+                }
+                .font(.caption.weight(.bold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(Capsule().fill(AppTheme.primaryCTA(scheme)))
+                .foregroundStyle(AppTheme.primaryCTAForeground(scheme))
+            }
+            .disabled(appState.isCloudSyncing)
+
+            HStack(spacing: 10) {
+                Button {
+                    vaultExportDoc = VaultJSONDocument(snapshot: appState.buildVaultSnapshot())
+                    showVaultExporter = true
+                } label: {
+                    Text("导出到 iCloud 云盘")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(AppTheme.cardElevated(scheme)))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                }
+
+                Button {
+                    showVaultImporter = true
+                } label: {
+                    Text("从文件合并导入")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(AppTheme.cardElevated(scheme)))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                }
+            }
+
+            if !appState.journal.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("最近升级与备份日志")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                    ForEach(appState.journal.prefix(3)) { entry in
+                        Text("• [\(entry.action.rawValue)] \(entry.fromVersion)→\(entry.toVersion) · \(entry.summary)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(AppTheme.textSecondary(scheme))
+                            .lineLimit(1)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AppTheme.cardElevated(scheme)))
+            }
+        }
+        .bentoCard()
+    }
+
+    private var cloudConfigModal: some View {
+        NavigationStack {
+            Form {
+                Section("GitHub 免费私有备份仓库") {
+                    TextField("用户名 (如 659195803guo)", text: $draftOwner)
+                        .autocorrectionDisabled()
+                    TextField("私有仓库名 (如 caipiao-vault)", text: $draftRepo)
+                        .autocorrectionDisabled()
+                    TextField("文件路径 (如 vault/ssq_vault.json)", text: $draftFilePath)
+                        .autocorrectionDisabled()
+                }
+                Section("Fine-Grained PAT（仅加密存手机 Keychain）") {
+                    SecureField("粘贴 github_pat_...（仅需私有库 Contents 读写权）", text: $draftPAT)
+                        .autocorrectionDisabled()
+                    if KeychainHelper.load() != nil {
+                        Button("清除已保存令牌", role: .destructive) {
+                            KeychainHelper.delete()
+                            draftPAT = ""
+                            appState.showToast("已清除本地令牌")
+                        }
+                    }
+                }
+                Section {
+                    Text("提示：请新建一个 Private 私有仓库专门存放个人购彩记录，切勿写入公开代码库。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("配置私有云端库")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showCloudConfigSheet = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        appState.config.cloudRepoOwner = draftOwner.trimmingCharacters(in: .whitespacesAndNewlines)
+                        appState.config.cloudRepoName = draftRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+                        appState.config.cloudFilePath = draftFilePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        appState.saveConfigChanges()
+                        KeychainHelper.save(token: draftPAT)
+                        showCloudConfigSheet = false
+                        Haptics.success()
+                        appState.showToast("私有云配置已保存")
+                    }
+                    .fontWeight(.bold)
                 }
             }
         }

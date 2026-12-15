@@ -97,39 +97,122 @@ public struct PrizeResult: Codable, Sendable, Equatable {
     }
 }
 
+/// 选号来源分类
+public enum TicketSource: String, Codable, Sendable, CaseIterable, Identifiable {
+    case recommended = "算法推荐"
+    case manual = "纯自选"
+    case quickPick = "机选"
+
+    public var id: String { rawValue }
+}
+
 /// 用户收藏 / 实买选号本记录
 public struct SavedTicket: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public let createdAt: Date
+    public var updatedAt: Date
     public var targetIssue: String
     public var reds: [UInt8]
     public var blue: UInt8
     public var multiplier: Int
     public var style: RecommendationStyle?
+    public var source: TicketSource
+    public var policyVersionTag: String?
+    public var antiCrowdingScoreAtEntry: Double?
+    public var structureScoreAtEntry: Double?
     public var isPurchased: Bool
+    public var isDeleted: Bool
     public var note: String
     public var verifiedPrize: PrizeResult?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case createdAt
+        case updatedAt
+        case targetIssue
+        case reds
+        case blue
+        case multiplier
+        case style
+        case source
+        case policyVersionTag
+        case antiCrowdingScoreAtEntry
+        case structureScoreAtEntry
+        case isPurchased
+        case isDeleted
+        case note
+        case verifiedPrize
+    }
 
     public init(
         id: UUID = UUID(),
         createdAt: Date = Date(),
+        updatedAt: Date? = nil,
         targetIssue: String,
         reds: [UInt8],
         blue: UInt8,
         multiplier: Int = 1,
         style: RecommendationStyle? = nil,
+        source: TicketSource? = nil,
+        policyVersionTag: String? = nil,
+        antiCrowdingScoreAtEntry: Double? = nil,
+        structureScoreAtEntry: Double? = nil,
         isPurchased: Bool = false,
+        isDeleted: Bool = false,
         note: String = "",
         verifiedPrize: PrizeResult? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
+        self.updatedAt = updatedAt ?? createdAt
         self.targetIssue = targetIssue
         self.reds = reds.sorted()
         self.blue = blue
-        self.multiplier = max(1, multiplier)
+        self.multiplier = max(1, min(99, multiplier))
         self.style = style
+        self.source = source ?? (style != nil ? .recommended : .manual)
+        self.policyVersionTag = policyVersionTag
+        self.antiCrowdingScoreAtEntry = antiCrowdingScoreAtEntry
+        self.structureScoreAtEntry = structureScoreAtEntry
         self.isPurchased = isPurchased
+        self.isDeleted = isDeleted
+        self.note = note
+        self.verifiedPrize = verifiedPrize
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(UUID.self, forKey: .id)
+        let createdAt = try c.decode(Date.self, forKey: .createdAt)
+        let updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
+        let targetIssue = try c.decode(String.self, forKey: .targetIssue)
+        let reds = try c.decode([UInt8].self, forKey: .reds).sorted()
+        let blue = try c.decode(UInt8.self, forKey: .blue)
+        let multiplier = max(1, min(99, try c.decodeIfPresent(Int.self, forKey: .multiplier) ?? 1))
+        let style = try c.decodeIfPresent(RecommendationStyle.self, forKey: .style)
+        let source = try c.decodeIfPresent(TicketSource.self, forKey: .source) ?? (style != nil ? .recommended : .manual)
+        let policyVersionTag = try c.decodeIfPresent(String.self, forKey: .policyVersionTag)
+        let antiCrowdingScoreAtEntry = try c.decodeIfPresent(Double.self, forKey: .antiCrowdingScoreAtEntry)
+        let structureScoreAtEntry = try c.decodeIfPresent(Double.self, forKey: .structureScoreAtEntry)
+        let isPurchased = try c.decodeIfPresent(Bool.self, forKey: .isPurchased) ?? false
+        let isDeleted = try c.decodeIfPresent(Bool.self, forKey: .isDeleted) ?? false
+        let note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        let verifiedPrize = try c.decodeIfPresent(PrizeResult.self, forKey: .verifiedPrize)
+
+        self.id = id
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.targetIssue = targetIssue
+        self.reds = reds
+        self.blue = blue
+        self.multiplier = multiplier
+        self.style = style
+        self.source = source
+        self.policyVersionTag = policyVersionTag
+        self.antiCrowdingScoreAtEntry = antiCrowdingScoreAtEntry
+        self.structureScoreAtEntry = structureScoreAtEntry
+        self.isPurchased = isPurchased
+        self.isDeleted = isDeleted
         self.note = note
         self.verifiedPrize = verifiedPrize
     }
