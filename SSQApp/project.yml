@@ -44,7 +44,8 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: 双色球量化
+        CFBundleName: SSQQuant
+        CFBundleDisplayName: SSQQuant
         CFBundleShortVersionString: "1.0.0"
         CFBundleVersion: "1"
         UIRequiresFullScreen: true
@@ -77,7 +78,8 @@ targets:
     info:
       path: Widget/Info.plist
       properties:
-        CFBundleDisplayName: 双色球推荐组件
+        CFBundleName: SSQQuantWidget
+        CFBundleDisplayName: SSQQuantWidget
         CFBundleShortVersionString: "1.0.0"
         CFBundleVersion: "1"
         NSExtension:
