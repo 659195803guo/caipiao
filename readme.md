@@ -35,5 +35,6 @@ python3 scripts/fetch_ssq_seed.py --validate-only
 
 ## 3. 详细文档
 
-- iPhone 17 Pro 打包、AltStore 安装与桌面小组件教程：[docs/INSTALL_GUIDE.md](file:///Users/gzg/Desktop/caopiao/docs/INSTALL_GUIDE.md)
-- 定量数学架构规范：[docs/research_report.md](file:///Users/gzg/Desktop/caopiao/docs/research_report.md)
+- 软件使用说明（每期实战、5 大页面图解、2026 新规与常见问题）：[docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+- iPhone 17 Pro 打包、AltStore 安装与桌面小组件教程：[docs/INSTALL_GUIDE.md](docs/INSTALL_GUIDE.md)
+- 定量数学架构规范：[docs/research_report.md](docs/research_report.md)

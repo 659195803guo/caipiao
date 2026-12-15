@@ -8,6 +8,7 @@ import UIKit
 public struct RecommendView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var scheme
+    @State private var showUserGuide = false
     public var onOpenInspector: () -> Void
 
     public init(onOpenInspector: @escaping () -> Void) {
@@ -28,6 +29,9 @@ public struct RecommendView: View {
             .padding(.bottom, 100)
         }
         .scrollIndicators(.hidden)
+        .sheet(isPresented: $showUserGuide) {
+            UserGuideView()
+        }
     }
 
     private var headerBar: some View {
@@ -42,21 +46,36 @@ public struct RecommendView: View {
                     .foregroundStyle(AppTheme.textPrimary(scheme))
             }
             Spacer()
-            Button {
-                Haptics.light()
-                onOpenInspector()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "viewfinder")
-                        .font(.caption.weight(.bold))
-                    Text("体检")
-                        .font(.caption.weight(.semibold))
+            HStack(spacing: 8) {
+                Button {
+                    Haptics.light()
+                    showUserGuide = true
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(AppTheme.card(scheme)))
+                        .overlay(Circle().strokeBorder(AppTheme.border(scheme), lineWidth: 1))
                 }
-                .foregroundStyle(AppTheme.textPrimary(scheme))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Capsule().fill(AppTheme.card(scheme)))
-                .overlay(Capsule().strokeBorder(AppTheme.border(scheme), lineWidth: 1))
+                .accessibilityLabel("使用说明")
+
+                Button {
+                    Haptics.light()
+                    onOpenInspector()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "viewfinder")
+                            .font(.caption.weight(.bold))
+                        Text("体检")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(AppTheme.textPrimary(scheme))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(AppTheme.card(scheme)))
+                    .overlay(Capsule().strokeBorder(AppTheme.border(scheme), lineWidth: 1))
+                }
             }
         }
     }

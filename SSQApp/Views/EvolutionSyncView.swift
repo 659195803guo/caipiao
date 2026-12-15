@@ -12,6 +12,7 @@ public struct EvolutionSyncView: View {
 
     @State private var importText: String = ""
     @State private var showImportSheet = false
+    @State private var showUserGuide = false
 
     public init() {}
 
@@ -33,6 +34,9 @@ public struct EvolutionSyncView: View {
         .sheet(isPresented: $showImportSheet) {
             importModal
         }
+        .sheet(isPresented: $showUserGuide) {
+            UserGuideView()
+        }
     }
 
     private var headerRow: some View {
@@ -47,6 +51,22 @@ public struct EvolutionSyncView: View {
                     .foregroundStyle(AppTheme.textPrimary(scheme))
             }
             Spacer()
+            Button {
+                Haptics.light()
+                showUserGuide = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "questionmark.circle")
+                        .font(.caption.weight(.bold))
+                    Text("说明")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(AppTheme.textPrimary(scheme))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(AppTheme.card(scheme)))
+                .overlay(Capsule().strokeBorder(AppTheme.border(scheme), lineWidth: 1))
+            }
         }
     }
 
