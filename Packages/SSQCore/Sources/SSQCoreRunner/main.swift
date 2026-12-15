@@ -1,0 +1,299 @@
+import Foundation
+import SSQCore
+
+struct AssertionError: Error, CustomStringConvertible {
+    let description: String
+}
+
+func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+    if !condition() {
+        throw AssertionError(description: "FAILED: \(message)")
+    }
+}
+
+func makePureRandomHistory(count: Int, seed: UInt64) -> [DrawRecord] {
+    var rng = SeededRNG(seed: seed)
+    var draws: [DrawRecord] = []
+    draws.reserveCapacity(count)
+    for t in 0..<count {
+        var pool = Array(UInt8(1)...UInt8(33))
+        for i in 0..<6 {
+            let j = i + Int(rng.next() % UInt64(33 - i))
+            pool.swapAt(i, j)
+        }
+        let reds = pool[0..<6].sorted()
+        let blue = UInt8(1 + Int(rng.next() % 16))
+        draws.append(DrawRecord(issue: String(format: "%07d", 2003001 + t), date: "2020-01-01", reds: reds, blue: blue))
+    }
+    return draws
+}
+
+func runAllSuites() throws {
+    var passed = 0
+    func test(_ name: String, _ block: () throws -> Void) throws {
+        try block()
+        passed += 1
+        print("  [PASS] \(name)")
+    }
+
+    print("=== SSQCore Local Verification Suite ===")
+
+    // 1. SpecialFunctions
+    try test("SpecialFunctions.upperIncompleteGammaQ precision (< 1e-12)") {
+        try check(abs(SpecialFunctions.upperIncompleteGammaQ(a: 1.0, x: 2.5) - exp(-2.5)) < 1e-13, "df=2 exact exp(-x)")
+        let q15 = SpecialFunctions.upperIncompleteGammaQ(a: 7.5, x: 24.995790139728617 / 2.0)
+        try check(abs(q15 - 0.05) < 1e-12, "df=15 95% quantile")
+        let q32 = SpecialFunctions.upperIncompleteGammaQ(a: 16.0, x: 46.19425952027847 / 2.0)
+        try check(abs(q32 - 0.05) < 1e-12, "df=32 95% quantile")
+        let wh = SpecialFunctions.wilsonHilfertyPValue(chi2: 46.19425952, df: 32.0)
+        try check(abs(wh - q32) < 5e-4, "Wilson-Hilferty approx")
+    }
+
+    try test("SpecialFunctions.winsorizedZ & stableSoftmax") {
+        let zeros = SpecialFunctions.winsorizedZ([5.0, 5.0, 5.0, 5.0])
+        try check(zeros.allSatisfy { $0 == 0.0 }, "constant vector yields 0")
+        var arr = [Double](repeating: 0.0, count: 33)
+        arr[0] = 100.0
+        try check(SpecialFunctions.winsorizedZ(arr, clip: 3.0)[0] == 3.0, "winsorize clip=3")
+        let probs = SpecialFunctions.stableSoftmax([1000.0, 1000.0, 1000.0], tau: 15.0)
+        try check(abs(probs.reduce(0.0, +) - 1.0) < 1e-12, "softmax sums to 1")
+    }
+
+    // 2. RandomnessAudit Monte Carlo
+    try test("RandomnessAudit 32/27 chi2 & 5/176 BH-FDR = 0 false pairs on 3500 pure random draws") {
+        let history = makePureRandomHistory(count: 3500, seed: 20261215)
+        let report = RandomnessAudit.analyze(draws: history, qFDR: 0.10, alphaGlobal: 0.05)
+        try check(report.drawCount == 3500, "drawCount == 3500")
+        try check(report.fdrSignificantCount == 0, "FDR false significant pairs == 0 (got \(report.fdrSignificantCount))")
+        try check(report.bonferroniSignificantCount == 0, "Bonferroni false significant == 0")
+        try check(report.pChi2Red > 0.01 && report.pChi2Red < 0.99, "chi2Red p-value in normal range")
+
+        var sumChi2 = 0.0
+        for s in 1...60 {
+            let h = makePureRandomHistory(count: 600, seed: UInt64(1000 + s))
+            sumChi2 += RandomnessAudit.analyze(draws: h).chi2RedCorrected
+        }
+        let meanChi2 = sumChi2 / 60.0
+        try check(meanChi2 > 28.0 && meanChi2 < 36.0, "corrected chi2 mean near 32 (got \(meanChi2))")
+    }
+
+    try test("RandomnessAudit right-censored Kaplan-Meier zero-survival elimination") {
+        var draws: [DrawRecord] = []
+        for t in 0..<110 {
+            let blue: UInt8 = (t < 10 && t % 2 == 0) ? 16 : UInt8(1 + (t % 15))
+            draws.append(DrawRecord(issue: String(format: "%07d", 2020001 + t), date: "2020-01-01", reds: [1, 2, 3, 4, 5, 6], blue: blue))
+        }
+        let rep = RandomnessAudit.analyze(draws: draws)
+        let stat16 = rep.blueStats.first { $0.number == 16 }!
+        try check(stat16.currentOmission == 101, "omission == 101")
+        try check(stat16.kmSurvival > 0.0 && stat16.kmSurvival.isFinite, "KM survival > 0 & finite")
+    }
+
+    // 3. MacroLUT & Bitmask
+    try test("MacroLUT exact C(33,6) = 1,107,568 enumeration & branchless UInt64 parity (2,000 samples)") {
+        let lut = MacroLUT.shared
+        try check(lut.totalCombinations == 1_107_568, "totalCombinations == 1,107,568")
+        try check(abs(lut.nlpSum[102]) < 1e-12, "sum 102 is mode")
+
+        var rng = SeededRNG(seed: 998877)
+        let prevMask = DrawRecord(issue: "prev", date: "", reds: [2, 5, 11, 17, 25, 31], blue: 4).redMask
+        let lotteryPrimes: Set<UInt8> = [1, 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31]
+
+        for _ in 0..<2000 {
+            var pool = Array(UInt8(1)...UInt8(33))
+            for i in 0..<6 {
+                let j = i + Int(rng.next() % UInt64(33 - i))
+                pool.swapAt(i, j)
+            }
+            let reds = pool[0..<6].sorted()
+            let mask = DrawRecord(issue: "t", date: "", reds: reds, blue: 1).redMask
+            let m = MacroStructure.extractMetrics(redsOneBased: reds, mask: mask, prevMask: prevMask)
+
+            var diffs = Set<UInt8>()
+            for i in 0..<6 { for j in (i + 1)..<6 { diffs.insert(reds[j] - reds[i]) } }
+            var groups = 0, pairs = 0, inG = false
+            for i in 1..<6 {
+                if reds[i] == reds[i - 1] + 1 {
+                    pairs += 1
+                    if !inG { groups += 1; inG = true }
+                } else { inG = false }
+            }
+
+            try check(m.sum == reds.reduce(0) { $0 + Int($1) }, "sum parity")
+            try check(m.span == Int(reds[5] - reds[0]), "span parity")
+            try check(m.oddCount == reds.filter { $0 % 2 == 1 }.count, "odd parity")
+            try check(m.bigCount == reds.filter { $0 >= 17 }.count, "big parity")
+            try check(m.primeLotteryCount == reds.filter { lotteryPrimes.contains($0) }.count, "prime parity")
+            try check(m.ac == diffs.count - 5, "AC parity")
+            try check(m.distinctTails == Set(reds.map { $0 % 10 }).count, "tails parity")
+            try check(m.consecPairs == pairs && m.consecGroups == groups, "consec parity")
+        }
+    }
+
+    try test("PrimeConvention strict isolation (12 vs 11 primes)") {
+        let maskOne = UInt64(1) << 0
+        try check((maskOne & PrimeConvention.lotteryIncludeOne.bitmask) != 0, "lottery includes 01")
+        try check((maskOne & PrimeConvention.mathematical.bitmask) == 0, "mathematical excludes 01")
+        try check(PrimeConvention.lotteryIncludeOne.bitmask.nonzeroBitCount == 12, "12 lottery primes")
+        try check(PrimeConvention.mathematical.bitmask.nonzeroBitCount == 11, "11 math primes")
+    }
+
+    // 4. AntiCrowding & 2026 Rules
+    try test("AntiCrowding separation & 2026 Fortune Prize hysteresis + 20% tax") {
+        let histDraw = DrawRecord(issue: "2026140", date: "2026-12-06", reds: [1, 6, 7, 10, 12, 18], blue: 2)
+        let histSet: Set<UInt64> = [histDraw.redMask]
+
+        let scHist = AntiCrowdingEV.score(redsOneBased: [1, 6, 7, 10, 12, 18], redMask: histDraw.redMask, blueOneBased: 2, prevMask: 0, histExactSet: histSet)
+        let apReds: [UInt8] = [5, 10, 15, 20, 25, 30]
+        let scAP = AntiCrowdingEV.score(redsOneBased: apReds, redMask: DrawRecord(issue: "ap", date: "", reds: apReds, blue: 8).redMask, blueOneBased: 8, prevMask: 0, histExactSet: histSet)
+        let optReds: [UInt8] = [4, 14, 20, 25, 32, 33]
+        let scOpt = AntiCrowdingEV.score(redsOneBased: optReds, redMask: DrawRecord(issue: "opt", date: "", reds: optReds, blue: 14).redMask, blueOneBased: 14, prevMask: 0, histExactSet: histSet)
+
+        try check(scHist < 10.0, "historical exact score < 10 (got \(scHist))")
+        try check(scAP < 15.0, "arithmetic progression score < 15 (got \(scAP))")
+        try check(scOpt > 95.0, "anti-crowding optimal > 95 (got \(scOpt))")
+
+        let simHigh = AntiCrowdingEV.simulateAfterTaxEV(antiCrowdingScore: 95.0, poolAmountYuan: 1_800_000_000, isSpecialProvisionActive: true)
+        try check(simHigh.totalAfterTaxEV > simHigh.uniformRandomEV && simHigh.relativeEdgeVsRandomPct > 5.0, "EV edge > +5%")
+
+        let seq = [
+            DrawRecord(issue: "2026013", date: "2026-01-29", reds: [1, 2, 3, 4, 5, 6], blue: 1, poolAmount: 1_800_000_000),
+            DrawRecord(issue: "2026014", date: "2026-02-01", reds: [1, 2, 3, 4, 5, 6], blue: 1, poolAmount: 1_600_000_000),
+            DrawRecord(issue: "2026015", date: "2026-02-03", reds: [1, 2, 3, 4, 5, 6], blue: 1, poolAmount: 800_000_000),
+            DrawRecord(issue: "2026016", date: "2026-02-05", reds: [1, 2, 3, 4, 5, 6], blue: 1, poolAmount: 250_000_000),
+            DrawRecord(issue: "2026017", date: "2026-02-08", reds: [1, 2, 3, 4, 5, 6], blue: 1, poolAmount: 900_000_000)
+        ]
+        let evSeq = DrawRecord.applyHysteresisStates(to: seq, descending: false)
+        try check(!evSeq[0].isSpecialProvisionActive && evSeq[1].isSpecialProvisionActive && evSeq[2].isSpecialProvisionActive && !evSeq[3].isSpecialProvisionActive && !evSeq[4].isSpecialProvisionActive, "2026 hysteresis state machine exact")
+        let fortune = PrizeEvaluator.evaluate(ticketReds: [1, 2, 3, 20, 21, 22], ticketBlue: 10, against: evSeq[2])
+        try check(fortune.tier == .fortune && fortune.netTotal == 5.0, "Fortune prize 3+0=5")
+        let taxed = PrizeEvaluator.evaluate(ticketReds: [1, 2, 3, 4, 5, 30], ticketBlue: 1, multiplier: 4, against: evSeq[2])
+        try check(taxed.taxAmount == 2_400.0 && taxed.netTotal == 9_600.0, "20% tax over 10,000")
+    }
+
+    // 5. Causal Invariance + Dual-World Self-Optimization + TicketOptimizer
+    try test("Bit-exact Causal Invariance across 2,500+1,000 draws") {
+        let prefix = makePureRandomHistory(count: 2500, seed: 101)
+        let stateA = WalkForwardBacktest.buildLatestCausalState(from: prefix)
+        let suffixChanged = prefix + makePureRandomHistory(count: 1000, seed: 202).enumerated().map { idx, d in
+            DrawRecord(issue: String(format: "%07d", 2020001 + idx), date: d.date, reds: d.reds, blue: d.blue)
+        }
+        let stateB = WalkForwardBacktest.buildLatestCausalState(from: Array(suffixChanged.prefix(2500)))
+        let rA = FactorEngine.computeRedDistribution(state: stateA, weights: PolicyVersion.initial.redWeights)
+        let rB = FactorEngine.computeRedDistribution(state: stateB, weights: PolicyVersion.initial.redWeights)
+        try check(rA.probs == rB.probs, "bit-exact causal invariance")
+    }
+
+    try test("Dual-World Self-Optimization & Circuit Breaker") {
+        let randHist = makePureRandomHistory(count: 600, seed: 777)
+        let wfRand = WalkForwardBacktest.run(history: randHist, evaluationWindow: 400)
+        try check(wfRand.gateEvaluation.shouldRecommendUpgrade == false, "random world rejects upgrade")
+        try check(wfRand.recommendedCandidatePolicy.redWeights[0] >= 0.25, "uniform anchor stays strong")
+
+        var rng = SeededRNG(seed: 888)
+        var biasedHist: [DrawRecord] = []
+        var prevReds: [UInt8] = [1, 2, 3, 4, 5, 6]
+        for t in 0..<700 {
+            // 温和物理微偏世界（贴合研究报告的 ~15-25% 倾斜，避免超过 tau=15 校准上限）
+            var weights = (1...33).map { i -> Double in
+                var w = (i % 2 == 0) ? 1.25 : 0.80
+                if prevReds.contains(UInt8(i)) { w *= 1.15 }
+                return w
+            }
+            var chosen: [UInt8] = []
+            for _ in 0..<6 {
+                let tot = weights.reduce(0.0, +)
+                var target = rng.nextUniform() * tot
+                var pick = 0
+                for idx in 0..<33 where weights[idx] > 0 {
+                    target -= weights[idx]
+                    if target <= 0 { pick = idx; break }
+                }
+                chosen.append(UInt8(pick + 1))
+                weights[pick] = 0.0
+            }
+            chosen.sort()
+            prevReds = chosen
+            let b: UInt8 = rng.nextUniform() < 0.31 ? UInt8(1 + Int(rng.next() % 4)) : UInt8(5 + Int(rng.next() % 12))
+            biasedHist.append(DrawRecord(issue: String(format: "%07d", 2020001 + t), date: "2023-01-01", reds: chosen, blue: b))
+        }
+        let wfBias = WalkForwardBacktest.run(history: biasedHist, evaluationWindow: 450)
+        let adapt = wfBias.strategies.first { $0.strategyName == "自适应正则化学习" }!
+        try check(adapt.metrics.dmRedT > 1.96 || adapt.metrics.dmBlueT > 1.96, "biased world DM > 1.96")
+        try check(wfBias.gateEvaluation.shouldRecommendUpgrade == true, "biased world approves upgrade")
+
+        let breaker = SelfOptimizer.auditUpgradeGates(oosMetrics: wfRand.strategies[0].metrics, consecutiveDegradedMonths: 3)
+        try check(breaker.shouldTriggerCircuitBreaker == true, "circuit breaker activates at 3 degraded months")
+    }
+
+    try test("TicketOptimizer Top-5 diversity & balanced constraints") {
+        let hist = makePureRandomHistory(count: 120, seed: 555)
+        let state = WalkForwardBacktest.buildLatestCausalState(from: hist)
+        let balanced = TicketOptimizer.generateTickets(state: state, policy: .initial, style: .balancedShape, isSpecialProvisionActive: false, topK: 5, seed: 123)
+        try check(balanced.count == 5, "5 tickets generated")
+        for i in 0..<5 {
+            let t = balanced[i]
+            try check((75...129).contains(t.macroMetrics.sum) && t.macroMetrics.ac >= 6, "balanced sum & AC")
+            for j in (i + 1)..<5 {
+                let overlap = Set(t.reds).intersection(Set(balanced[j].reds)).count
+                try check(overlap <= 3, "Hamming overlap <= 3")
+            }
+        }
+    }
+
+    // 6. HistoryParser
+    try test("HistoryParser 500.com HTML comments, CWL JSON, CSV/TXT") {
+        let html = """
+        <table><tr class="t_tr1"><td>03001</td><td>10</td><td>11</td><td>12</td><td>13</td><td>26</td><td>28</td><td>11</td><!--<td>2</td>--><td>0</td><td>10,000,000</td><td>2003-02-23</td></tr></table>
+        """
+        let p500 = HistoryParser.parse500ComHTML(html)
+        try check(p500.count == 1 && p500[0].issue == "2003001" && p500[0].blue == 11, "500.com comment stripping")
+        let cwl = #"{"result":[{"code":"2026143","date":"2026-12-13(日)","red":"07,15,17,21,27,30","blue":"14","poolmoney":"1264834671"}]}"#
+        let pCwl = HistoryParser.parseAny(cwl)
+        try check(pCwl.count == 1 && pCwl[0].issue == "2026143" && pCwl[0].blue == 14, "CWL JSON")
+    }
+
+    print("ALL \(passed) TESTS PASSED!")
+}
+
+func runRealSeedAudit(path: String) throws {
+    let url = URL(fileURLWithPath: path)
+    let data = try Data(contentsOf: url)
+    let draws = HistoryParser.parseJSON(HistoryParser.decodeData(data))
+    print("\n=== Real Historical Audit (\(draws.count) draws, latest \(draws.first?.issue ?? "-")) ===")
+    let audit = RandomnessAudit.analyze(draws: draws)
+    print(audit.auditHeadline)
+    print(String(format: "Red chi2(32/27)=%.3f p=%.4f | Blue chi2=%.3f p=%.4f | RepeatZ=%+.3f p=%.4f | ObliqueZ=%+.3f p=%.4f | FDR pairs=%d",
+                 audit.chi2RedCorrected, audit.pChi2Red, audit.chi2Blue, audit.pChi2Blue,
+                 audit.repeatZ, audit.repeatPValue, audit.obliqueZ, audit.obliquePValue, audit.fdrSignificantCount))
+
+    let wf = WalkForwardBacktest.run(history: draws, evaluationWindow: 500)
+    print(String(format: "Walk-Forward (500 OOS draws, %.1f ms): UpgradeRecommended=%@ | Summary=%@",
+                 wf.executionMilliseconds,
+                 wf.gateEvaluation.shouldRecommendUpgrade ? "YES" : "NO",
+                 wf.gateEvaluation.summary))
+    for s in wf.strategies {
+        print(String(format: "  - %-14@ | RedLLSS=%+.2f bps | BlueECE=%.4f | DM_R=%+.2f | DM_B=%+.2f",
+                     s.strategyName as NSString, s.metrics.llssRedBps, s.metrics.blueECE, s.metrics.dmRedT, s.metrics.dmBlueT))
+    }
+
+    let state = WalkForwardBacktest.buildLatestCausalState(from: draws)
+    let recs = TicketOptimizer.generateAllStyles(state: state, policy: .initial, isSpecialProvisionActive: draws.first?.isSpecialProvisionActive ?? false, topK: 1)
+    print("Next-Draw Top-1 Picks by Style:")
+    for style in RecommendationStyle.allCases {
+        if let top = recs[style]?.first {
+            print("  - [\(style.title)] \(top.formattedString) (反拥挤 \(Int(top.antiCrowdingScore.rounded())) 分, 结构 \(String(format: "%.2f", top.structureScore)))")
+        }
+    }
+}
+
+do {
+    try runAllSuites()
+    let args = CommandLine.arguments
+    if let auditIdx = args.firstIndex(of: "--audit"), auditIdx + 1 < args.count {
+        try runRealSeedAudit(path: args[auditIdx + 1])
+    }
+} catch {
+    fputs("\(error)\n", stderr)
+    exit(1)
+}

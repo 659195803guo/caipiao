@@ -1,0 +1,58 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify SSQCore Swift Package tests
+        run: |
+          swift test --package-path Packages/SSQCore
+          swift run --package-path Packages/SSQCore -c release SSQCoreRunner --audit SSQApp/Resources/SSQSeedData.json
+
+      - name: Refresh latest SSQ seed data (best effort)
+        run: |
+          python3 scripts/fetch_ssq_seed.py --allow-baseline-fallback || true
+          python3 scripts/fetch_ssq_seed.py --validate-only
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: SSQApp
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app bundle
+        run: |
+          xcodebuild \
+            -project SSQApp/SSQQuant.xcodeproj \
+            -scheme SSQQuant \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Package unsigned .ipa for SideStore
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/SSQQuant.app Payload/
+          zip -r -y SSQQuant.ipa Payload
+
+      - name: Upload SSQQuant.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SSQQuant-unsigned-ipa
+          path: SSQQuant.ipa
+          retention-days: 30

@@ -1,0 +1,11 @@
+.DS_Store
+**/.DS_Store
+.build/
+Packages/SSQCore/.build/
+build/
+Payload/
+*.ipa
+*.xcodeproj/
+__pycache__/
+*.pyc
+ck/

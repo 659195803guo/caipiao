@@ -1,0 +1,35 @@
+name: Sync Domestic SSQ Static Mirror
+
+on:
+  schedule:
+    # 双色球每周二、四、日 21:15 开奖，约 22:00 (UTC 14:00) 自动同步
+    - cron: "0 14 * * 0,2,4"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-data:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch latest SSQ history
+        run: |
+          python3 scripts/fetch_ssq_seed.py
+          python3 scripts/fetch_ssq_seed.py --validate-only
+
+      - name: Commit updated data/ssq.json if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet data/ssq.json SSQApp/Resources/SSQSeedData.json; then
+            git add data/ssq.json SSQApp/Resources/SSQSeedData.json
+            git commit -m "chore: sync latest SSQ historical draws"
+            git push
+          else
+            echo "No new draws detected."
+          fi

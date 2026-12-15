@@ -1,0 +1,142 @@
+import Foundation
+import SSQCore
+
+public struct WidgetSharedSnapshot: Codable, Sendable {
+    public let updatedAt: Date
+    public let latestDraw: DrawRecord?
+    public let nextIssue: String
+    public let topRecommended: RecommendedTicket?
+    public let totalDrawsCount: Int
+    public let activePolicyVersion: String
+}
+
+/// 原子持久化管理器（支持主 App 与 Widget App Group 共享 + HTML 旧版 JSON 迁移）
+public final class LocalStore: Sendable {
+    public static let appGroupID = "group.com.personal.ssqquant"
+    private static let drawsFileName = "ssq_draws_v2.json"
+    private static let ticketsFileName = "ssq_tickets_v2.json"
+    private static let policiesFileName = "ssq_policies_v2.json"
+    private static let configFileName = "ssq_config_v2.json"
+    private static let widgetSnapshotName = "widget_snapshot.json"
+
+    public struct AppConfig: Codable, Sendable, Equatable {
+        public var preferredSource: FetchSourceKind
+        public var mirrorURL: String
+        public var algorithm: OptimizationAlgorithm
+        public var themeMode: ThemeModePreference
+        public var budgetConfig: MonthlyBudgetConfig
+        public var notificationsEnabled: Bool
+        public var activePolicyID: UUID?
+
+        public init(
+            preferredSource: FetchSourceKind = .direct500,
+            mirrorURL: String = "",
+            algorithm: OptimizationAlgorithm = .regularizedHedge,
+            themeMode: ThemeModePreference = .system,
+            budgetConfig: MonthlyBudgetConfig = MonthlyBudgetConfig(monthlyLimitYuan: 200),
+            notificationsEnabled: Bool = false,
+            activePolicyID: UUID? = nil
+        ) {
+            self.preferredSource = preferredSource
+            self.mirrorURL = mirrorURL
+            self.algorithm = algorithm
+            self.themeMode = themeMode
+            self.budgetConfig = budgetConfig
+            self.notificationsEnabled = notificationsEnabled
+            self.activePolicyID = activePolicyID
+        }
+    }
+
+    private let baseDirectory: URL
+    private let sharedDirectory: URL?
+
+    public init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        self.baseDirectory = docs.appendingPathComponent("SSQQuant", isDirectory: true)
+        try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        self.sharedDirectory = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupID)
+    }
+
+    public func loadDrawsWithSeedFallback() -> [DrawRecord] {
+        if let local: [DrawRecord] = readJSON(Self.drawsFileName, from: baseDirectory), !local.isEmpty {
+            return DrawRecord.applyHysteresisStates(to: local, descending: true)
+        }
+        if let seedURL = Bundle.main.url(forResource: "SSQSeedData", withExtension: "json"),
+           let data = try? Data(contentsOf: seedURL) {
+            let parsed = HistoryParser.parseJSON(HistoryParser.decodeData(data))
+            if !parsed.isEmpty {
+                saveDraws(parsed)
+                return parsed
+            }
+        }
+        let fallback = [
+            DrawRecord(issue: "2026143", date: "2026-12-13", reds: [7, 15, 17, 21, 27, 30], blue: 14, poolAmount: 1_264_834_671),
+            DrawRecord(issue: "2026142", date: "2026-12-10", reds: [1, 3, 5, 15, 21, 22], blue: 8, poolAmount: 1_236_129_561)
+        ]
+        return DrawRecord.applyHysteresisStates(to: fallback, descending: true)
+    }
+
+    public func saveDraws(_ draws: [DrawRecord]) {
+        writeJSON(draws, fileName: Self.drawsFileName, to: baseDirectory)
+    }
+
+    public func loadTickets() -> [SavedTicket] {
+        readJSON(Self.ticketsFileName, from: baseDirectory) ?? []
+    }
+
+    public func saveTickets(_ tickets: [SavedTicket]) {
+        writeJSON(tickets, fileName: Self.ticketsFileName, to: baseDirectory)
+    }
+
+    public func loadPolicies() -> [PolicyVersion] {
+        let loaded: [PolicyVersion] = readJSON(Self.policiesFileName, from: baseDirectory) ?? []
+        return loaded.isEmpty ? [.initial] : loaded
+    }
+
+    public func savePolicies(_ policies: [PolicyVersion]) {
+        writeJSON(policies, fileName: Self.policiesFileName, to: baseDirectory)
+    }
+
+    public func loadConfig() -> AppConfig {
+        readJSON(Self.configFileName, from: baseDirectory) ?? AppConfig()
+    }
+
+    public func saveConfig(_ config: AppConfig) {
+        writeJSON(config, fileName: Self.configFileName, to: baseDirectory)
+    }
+
+    public func writeWidgetSnapshot(_ snapshot: WidgetSharedSnapshot) {
+        if let sharedDirectory {
+            writeJSON(snapshot, fileName: Self.widgetSnapshotName, to: sharedDirectory)
+        }
+        writeJSON(snapshot, fileName: Self.widgetSnapshotName, to: baseDirectory)
+    }
+
+    public static func readWidgetSnapshot() -> WidgetSharedSnapshot? {
+        let fm = FileManager.default
+        if let groupURL = fm.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
+            let fileURL = groupURL.appendingPathComponent(widgetSnapshotName)
+            if let data = try? Data(contentsOf: fileURL),
+               let decoded = try? JSONDecoder().decode(WidgetSharedSnapshot.self, from: data) {
+                return decoded
+            }
+        }
+        return nil
+    }
+
+    private func readJSON<T: Decodable>(_ fileName: String, from dir: URL) -> T? {
+        let url = dir.appendingPathComponent(fileName)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func writeJSON<T: Encodable>(_ value: T, fileName: String, to dir: URL) {
+        let url = dir.appendingPathComponent(fileName)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let data = try? encoder.encode(value) {
+            try? data.write(to: url, options: [.atomic])
+        }
+    }
+}
