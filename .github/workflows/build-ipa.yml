@@ -4,13 +4,71 @@ on:
   push:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS 编译机型号（默认 Intel，排队时可手动切 M 系列）"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-14
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
+  cleanup-old-runs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prune failed and obsolete workflow runs (keep newest 2 green)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CUR_RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          repo = os.environ["REPO"]
+          cur_id = int(os.environ["CUR_RUN_ID"])
+
+          raw = subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/actions/workflows/build-ipa.yml/runs?per_page=100"],
+              text=True,
+          )
+          runs = json.loads(raw).get("workflow_runs", [])
+
+          to_delete = []
+          success_kept = 0
+          for r in runs:
+              rid = int(r["id"])
+              if rid == cur_id:
+                  continue
+              if r.get("status") != "completed":
+                  continue
+              if r.get("conclusion") == "success":
+                  if success_kept < 2:
+                      success_kept += 1
+                  else:
+                      to_delete.append((rid, r.get("run_number"), "old-success"))
+              else:
+                  to_delete.append((rid, r.get("run_number"), r.get("conclusion") or "non-success"))
+
+          for rid, rnum, reason in to_delete:
+              print(f"Deleting run #{rnum} (id={rid}, reason={reason})")
+              subprocess.run(
+                  ["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/runs/{rid}"],
+                  check=False,
+              )
+          PY
+
   build-ipa:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
 
     steps:
       - name: Checkout repository
@@ -119,9 +177,10 @@ jobs:
               json.dump(source, f, ensure_ascii=False, indent=2)
           PY
 
-      - name: Publish GitHub Release & AltStore OTA feed
+      - name: Publish GitHub Release, AltStore OTA feed & prune old releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
         run: |
           TAG="v1.2.${{ github.run_number }}"
           gh release create "$TAG" SSQQuant.ipa \
@@ -136,6 +195,25 @@ jobs:
           else
             gh release upload latest SSQQuant.ipa altstore-source.json --clobber
           fi
+
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          repo = os.environ["REPO"]
+          raw = subprocess.check_output(
+              ["gh", "release", "list", "--limit", "50", "--json", "tagName,createdAt"],
+              text=True,
+          )
+          releases = json.loads(raw)
+          versioned = [r for r in releases if r["tagName"].startswith("v1.2.")]
+          for old in versioned[2:]:
+              tag = old["tagName"]
+              print(f"Pruning old release & tag: {tag}")
+              subprocess.run(["gh", "release", "delete", tag, "--yes"], check=False)
+              subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/git/refs/tags/{tag}"], check=False)
+          PY
 
       - name: Upload SSQQuant.ipa artifact
         uses: actions/upload-artifact@v4
