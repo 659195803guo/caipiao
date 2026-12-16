@@ -6,6 +6,8 @@ public enum EvolutionAction: String, Codable, Sendable, CaseIterable {
     case rollback = "安全回滚"
     case macResearch = "电脑端迭代"
     case cloudSync = "云端合并"
+    case autoTune = "自动调权"
+    case autoRollback = "自动熔断"
 }
 
 /// 策略升级与实盘归档演进日志（手机 ↔ 云端 ↔ Mac 共用）
@@ -53,16 +55,33 @@ public struct VaultSnapshot: Codable, Sendable, Equatable {
     public let activePolicyID: UUID?
     public let budgetConfig: MonthlyBudgetConfig
     public let journal: [EvolutionJournalEntry]
+    public let snapshots: [RecommendationSnapshot]
+    public let tunerState: AutoTunerState
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case updatedAt
+        case deviceName
+        case tickets
+        case policies
+        case activePolicyID
+        case budgetConfig
+        case journal
+        case snapshots
+        case tunerState
+    }
 
     public init(
-        schemaVersion: Int = 1,
+        schemaVersion: Int = 2,
         updatedAt: Date = Date(),
         deviceName: String = "iPhone",
         tickets: [SavedTicket] = [],
         policies: [PolicyVersion] = [.initial],
         activePolicyID: UUID? = PolicyVersion.initial.id,
         budgetConfig: MonthlyBudgetConfig = MonthlyBudgetConfig(),
-        journal: [EvolutionJournalEntry] = []
+        journal: [EvolutionJournalEntry] = [],
+        snapshots: [RecommendationSnapshot] = [],
+        tunerState: AutoTunerState = .initial
     ) {
         self.schemaVersion = schemaVersion
         self.updatedAt = updatedAt
@@ -72,6 +91,23 @@ public struct VaultSnapshot: Codable, Sendable, Equatable {
         self.activePolicyID = activePolicyID
         self.budgetConfig = budgetConfig
         self.journal = journal
+        self.snapshots = snapshots
+        self.tunerState = tunerState
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        self.deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? "iPhone"
+        self.tickets = try c.decodeIfPresent([SavedTicket].self, forKey: .tickets) ?? []
+        let decodedPolicies = try c.decodeIfPresent([PolicyVersion].self, forKey: .policies) ?? []
+        self.policies = decodedPolicies.isEmpty ? [.initial] : decodedPolicies
+        self.activePolicyID = try c.decodeIfPresent(UUID.self, forKey: .activePolicyID)
+        self.budgetConfig = try c.decodeIfPresent(MonthlyBudgetConfig.self, forKey: .budgetConfig) ?? MonthlyBudgetConfig()
+        self.journal = try c.decodeIfPresent([EvolutionJournalEntry].self, forKey: .journal) ?? []
+        self.snapshots = try c.decodeIfPresent([RecommendationSnapshot].self, forKey: .snapshots) ?? []
+        self.tunerState = try c.decodeIfPresent(AutoTunerState.self, forKey: .tunerState) ?? .initial
     }
 
     public static func makeEncoder() -> JSONEncoder {
@@ -158,15 +194,60 @@ public enum VaultMerger {
         }
         let mergedBudget = localIsNewer ? local.budgetConfig : remote.budgetConfig
 
+        // 5. 每期快照按 targetIssue 合并：已冻结快照绝对优先；同摘要合并实买 ID 集合
+        var snapshotMap: [String: RecommendationSnapshot] = [:]
+        func mergeSnapshot(_ incoming: RecommendationSnapshot) {
+            guard var existing = snapshotMap[incoming.targetIssue] else {
+                snapshotMap[incoming.targetIssue] = incoming
+                return
+            }
+            if existing.isFrozen && !incoming.isFrozen {
+                return
+            }
+            if !existing.isFrozen && incoming.isFrozen {
+                snapshotMap[incoming.targetIssue] = incoming
+                return
+            }
+            if existing.isFrozen && incoming.isFrozen {
+                if existing.snapshotDigest == incoming.snapshotDigest {
+                    let unionIDs = Array(Set(existing.purchasedTicketIDs).union(incoming.purchasedTicketIDs))
+                        .sorted { $0.uuidString < $1.uuidString }
+                    existing.purchasedTicketIDs = unionIDs
+                    snapshotMap[incoming.targetIssue] = existing
+                } else if incoming.capturedAt > existing.capturedAt {
+                    snapshotMap[incoming.targetIssue] = incoming
+                }
+                return
+            }
+            if incoming.capturedAt > existing.capturedAt {
+                snapshotMap[incoming.targetIssue] = incoming
+            }
+        }
+        for s in remote.snapshots { mergeSnapshot(s) }
+        for s in local.snapshots { mergeSnapshot(s) }
+        let mergedSnapshots = snapshotMap.values.sorted { $0.targetIssue > $1.targetIssue }
+
+        // 6. AutoTunerState 优先取已结算期数更多的一侧（同数时取较新端）
+        let mergedTuner: AutoTunerState
+        if local.tunerState.settledIssuesCount != remote.tunerState.settledIssuesCount {
+            mergedTuner = local.tunerState.settledIssuesCount > remote.tunerState.settledIssuesCount
+                ? local.tunerState
+                : remote.tunerState
+        } else {
+            mergedTuner = localIsNewer ? local.tunerState : remote.tunerState
+        }
+
         return VaultSnapshot(
-            schemaVersion: max(local.schemaVersion, remote.schemaVersion),
+            schemaVersion: max(2, max(local.schemaVersion, remote.schemaVersion)),
             updatedAt: max(local.updatedAt, remote.updatedAt),
             deviceName: deviceName,
             tickets: mergedTickets,
             policies: mergedPolicies,
             activePolicyID: validActiveID,
             budgetConfig: mergedBudget,
-            journal: mergedJournal
+            journal: mergedJournal,
+            snapshots: mergedSnapshots,
+            tunerState: mergedTuner
         )
     }
 }

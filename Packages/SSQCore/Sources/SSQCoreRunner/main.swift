@@ -297,7 +297,260 @@ func runAllSuites() throws {
         try check(report.personalBias.allBirthdayTicketRatio == 1.0, "birthday bias flagged")
     }
 
+    try test("Hypergeometric PMF moments, rho_R/rho_W DEFF & Wilson/Clopper-Pearson CIs") {
+        let pmfs = (0...6).map { SpecialFunctions.hypergeometricPMF(k: $0) }
+        let sumP = pmfs.reduce(0.0, +)
+        let meanP = (0...6).reduce(0.0) { $0 + Double($1) * pmfs[$1] }
+        let varP = (0...6).reduce(0.0) { $0 + pow(Double($1) - meanP, 2.0) * pmfs[$1] }
+        try check(abs(sumP - 1.0) < 1e-10, "hypergeometric pmf sums to 1")
+        try check(abs(meanP - (12.0 / 11.0)) < 1e-10, "hypergeometric mean 12/11")
+        try check(abs(varP - (729.0 / 968.0)) < 1e-10, "hypergeometric var 729/968")
+
+        let w = SpecialFunctions.wilsonInterval(successes: 10, trials: 150)
+        try check(abs(w.lower - 0.0366) < 0.002 && abs(w.upper - 0.1184) < 0.002, "Wilson CI matches reference")
+        let cp = SpecialFunctions.clopperPearsonInterval(successes: 0, trials: 150)
+        try check(cp.lower == 0.0 && abs(cp.upper - 0.0243) < 0.002, "Clopper-Pearson zero-success upper bound")
+
+        let rho0 = RecommendationSnapshot.exactPairwiseWinCorrelation(sharedReds: 6, sameBlue: true, isSpecialProvisionActive: false)
+        try check(abs(rho0 - 1.0) < 1e-9, "identical ticket rho_W == 1")
+        let identical = (1...5).map { idx in
+            SnapshotTicket(group: .style, style: .compositeOptimal, rank: idx, reds: [1, 2, 3, 4, 5, 6], blue: 7, antiCrowdingScore: 50, structureScore: 0, modeledPostTaxEV: 1)
+        }
+        let deff = RecommendationSnapshot.computeDEFF(tickets: identical, isSpecialProvisionActive: false)
+        try check(abs(deff.deffRed - 5.0) < 1e-6 && abs(deff.essRed - 1.0) < 1e-6, "identical tickets collapse ESS to 1")
+    }
+
+    try test("Conditional Bernoulli DP SLL uniform baseline & PIT range") {
+        let uniformProbs = [Double](repeating: 1.0 / 33.0, count: 33)
+        let drawn: Set<Int> = [0, 5, 11, 18, 25, 32]
+        let (sll, pits) = DeviationEngine.conditionalBernoulliDP(redProbs: uniformProbs, drawnZeroBased: drawn, issue: "2026144")
+        let expectedSLL = SpecialFunctions.logComb(n: 33, k: 6)
+        try check(abs(sll - expectedSLL) < 1e-6, "uniform SLL == ln C(33,6)")
+        try check(pits.count == 33 && pits.allSatisfy { $0 >= 0.0 && $0 <= 1.0 }, "33 DP-PITs in [0,1]")
+    }
+
+    try test("Betting e-process, PrPl-EB CS & e-BH thresholds") {
+        let (rej, kStar) = SequentialEvidence.eBH(eValues: [82.0, 41.0, 10.0, 2.0], alpha: 0.05)
+        try check(kStar == 2 && rej == [true, true, false, false], "e-BH rejects top 2 above [80, 40]")
+
+        var ep = EProcessState(m0: 0.5, priorVar: 0.004, method: .agrapa, direction: 1.0)
+        var cs = PrPlEBState(alpha: 0.05, c: 0.5)
+        for _ in 0..<80 {
+            _ = ep.update(x: 0.56)
+            _ = cs.update(y: 0.56)
+        }
+        try check(ep.eValue > 20.0, "aGRAPA grows under true positive drift")
+        try check(cs.lower <= 0.56 && cs.upper >= 0.56, "PrPl-EB covers true mean")
+    }
+
+    try test("Pure-null Monte Carlo keeps false weighting <= 5% and signal/degradation gates respond") {
+        // 1. 纯随机原假设（80 组 × 200 期）误调权率 <= 5%
+        var falseWeightedCount = 0
+        let trials = 80
+        let issues = 200
+        for seedIdx in 1...trials {
+            var rng = SeededRNG(seed: UInt64(seedIdx * 7919))
+            var state = AutoTunerState.initial
+            var snaps: [RecommendationSnapshot] = []
+            var draws: [DrawRecord] = []
+            for t in 1...issues {
+                let iss = String(2025000 + t)
+                let snap = makeSyntheticSnapshot(issue: iss, rng: &rng, boostStyle: nil, liftProb: 0.0)
+                let draw = drawRandomRecord(issue: iss, rng: &rng)
+                snaps.append(snap)
+                draws.append(draw)
+            }
+            let (nextState, actions) = AutoTuner.step(state: state, snapshots: snaps, draws: draws)
+            state = nextState
+            if actions.contains(where: { $0.kind == .autoTune }) || state.regimeState == .activeWeighted {
+                falseWeightedCount += 1
+            }
+        }
+        try check(Double(falseWeightedCount) / Double(trials) <= 0.05, "null false-weighting rate <= 5% (got \(falseWeightedCount)/\(trials))")
+
+        // 2. 人为植入显著正向优势（> +25% 命中偏斜），验证突破 e-BH 且权重落在 [0.15, 0.40]
+        var sigRng = SeededRNG(seed: 99991)
+        var sigSnaps: [RecommendationSnapshot] = []
+        var sigDraws: [DrawRecord] = []
+        for t in 1...180 {
+            let iss = String(2025000 + t)
+            let draw = drawRandomRecord(issue: iss, rng: &sigRng)
+            let snap = makeSyntheticSnapshot(issue: iss, rng: &sigRng, boostStyle: .compositeOptimal, liftProb: 0.35, targetDraw: draw)
+            sigSnaps.append(snap)
+            sigDraws.append(draw)
+        }
+        let (sigState, sigActions) = AutoTuner.step(state: .initial, snapshots: sigSnaps, draws: sigDraws)
+        try check(sigState.regimeState == .activeWeighted, "planted positive signal unlocks activeWeighted")
+        try check(sigActions.contains(where: { $0.kind == .autoTune }), "planted positive signal emits autoTune action")
+        let allInBounds = RecommendationStyle.allCases.allSatisfy {
+            let w = sigState.weight(for: $0)
+            return w >= 0.1499 && w <= 0.4001
+        }
+        try check(allInBounds, "active weights obey [0.15, 0.40] bounds")
+
+        // 3. 人为植入明显退化，验证非对称熔断回滚 + 30 期冷却 + 温度缩放上调
+        var badRng = SeededRNG(seed: 55555)
+        var badSnaps: [RecommendationSnapshot] = []
+        var badDraws: [DrawRecord] = []
+        for t in 1...80 {
+            let iss = String(2025000 + t)
+            let draw = drawRandomRecord(issue: iss, rng: &badRng)
+            let snap = makeSyntheticSnapshot(issue: iss, rng: &badRng, degradeStyle: .classicCold, targetDraw: draw)
+            badSnaps.append(snap)
+            badDraws.append(draw)
+        }
+        let (badState, badActions) = AutoTuner.step(state: .initial, snapshots: badSnaps, draws: badDraws)
+        try check(badActions.contains(where: { $0.kind == .autoRollback }), "degradation triggers autoRollback")
+        try check(badState.temperatureScale > 1.0, "circuit breaker bumps temperatureScale")
+    }
+
+    try test("Snapshot freeze digest, deterministic control seed & Vault v1->v2 merge") {
+        let seedA = RecommendationSnapshot.makeSeed(forIssue: "2026144")
+        let seedB = RecommendationSnapshot.makeSeed(forIssue: "2026144")
+        try check(seedA == seedB, "deterministic control seed")
+        let c1 = RecommendationSnapshot.generateControlTickets(seed: seedA, count: 20, prevMask: 0, histExactSet: [], poolYuan: 1_200_000_000, isSpecialProvisionActive: false)
+        let c2 = RecommendationSnapshot.generateControlTickets(seed: seedB, count: 20, prevMask: 0, histExactSet: [], poolYuan: 1_200_000_000, isSpecialProvisionActive: false)
+        try check(c1.map(\.reds) == c2.map(\.reds) && c1.map(\.blue) == c2.map(\.blue), "deterministic control tickets")
+
+        var snap = RecommendationSnapshot(
+            targetIssue: "2026144",
+            policyVersionTag: "v1.0",
+            tunerVersionTag: "t1.0",
+            isSpecialProvisionActive: false,
+            redProbs: [Double](repeating: 1.0 / 33.0, count: 33),
+            blueProbs: [Double](repeating: 1.0 / 16.0, count: 16),
+            styleWeightsAtCapture: AutoTunerState.uniformWeightsMap,
+            tickets: c1,
+            randomSeed: seedA
+        )
+        snap.freeze()
+        try check(snap.isFrozen && snap.verifyDigest(), "snapshot digest verifies cleanly")
+
+        let v1JSON = """
+        {
+          "schemaVersion": 1,
+          "updatedAt": "2026-12-15T00:00:00Z",
+          "deviceName": "OldPhone",
+          "tickets": [],
+          "policies": [],
+          "budgetConfig": {"monthlyLimitYuan": 200},
+          "journal": []
+        }
+        """
+        let v1 = try VaultSnapshot.makeDecoder().decode(VaultSnapshot.self, from: Data(v1JSON.utf8))
+        try check(v1.schemaVersion == 1 && v1.snapshots.isEmpty && v1.tunerState.versionTag == "t1.0", "v1 vault backward compatible")
+
+        let unfrozen = RecommendationSnapshot(
+            targetIssue: "2026144",
+            capturedAt: Date().addingTimeInterval(3600),
+            policyVersionTag: "v1.0",
+            tunerVersionTag: "t1.0",
+            isSpecialProvisionActive: false,
+            redProbs: [Double](repeating: 1.0 / 33.0, count: 33),
+            blueProbs: [Double](repeating: 1.0 / 16.0, count: 16),
+            styleWeightsAtCapture: AutoTunerState.uniformWeightsMap,
+            tickets: c1,
+            isFrozen: false,
+            randomSeed: seedA
+        )
+        let merged = VaultMerger.merge(
+            local: VaultSnapshot(snapshots: [unfrozen]),
+            remote: VaultSnapshot(snapshots: [snap])
+        )
+        try check(merged.snapshots.first?.isFrozen == true, "frozen snapshot always wins merge")
+    }
+
+    try test("TicketOCRParser Chinese paper ticket lines") {
+        let lines = [
+            "中国福利彩票 双色球",
+            "第2026144期 2026-12-15",
+            "① 04 11 16 24 29 33 + 07 (2倍)",
+            "② 02 09 14 21 28 32 : 12",
+            "3. 01 05 13 19 25 31 - 03",
+            "站号: 31010023 金额: 12元"
+        ]
+        let parsed = TicketOCRParser.parse(lines: lines)
+        try check(parsed.targetIssue == "2026144", "OCR extracts issue")
+        try check(parsed.multiplier == 2, "OCR extracts multiplier")
+        try check(parsed.entries.count == 3, "OCR parses 3 valid ticket lines")
+        try check(parsed.entries[0].reds == [4, 11, 16, 24, 29, 33] && parsed.entries[0].blue == 7, "OCR first line exact")
+        try check(parsed.entries[2].reds == [1, 5, 13, 19, 25, 31] && parsed.entries[2].blue == 3, "OCR dash separator exact")
+    }
+
     print("ALL \(passed) TESTS PASSED!")
+}
+
+private func drawRandomRecord(issue: String, rng: inout SeededRNG) -> DrawRecord {
+    var bag = Array(UInt8(1)...UInt8(33))
+    for i in 0..<6 {
+        let j = i + Int(rng.next() % UInt64(33 - i))
+        bag.swapAt(i, j)
+    }
+    let reds = Array(bag.prefix(6)).sorted()
+    let blue = UInt8((rng.next() % 16) + 1)
+    return DrawRecord(issue: issue, date: "2026-01-01", reds: reds, blue: blue, poolAmount: 1_000_000_000)
+}
+
+private func makeSyntheticSnapshot(
+    issue: String,
+    rng: inout SeededRNG,
+    boostStyle: RecommendationStyle? = nil,
+    liftProb: Double = 0.0,
+    degradeStyle: RecommendationStyle? = nil,
+    targetDraw: DrawRecord? = nil
+) -> RecommendationSnapshot {
+    var tickets: [SnapshotTicket] = []
+    func randTicket(group: SnapshotGroup, style: RecommendationStyle?, rank: Int) -> SnapshotTicket {
+        if let st = style, st == boostStyle, let d = targetDraw, rng.nextUniform() < liftProb {
+            // 植入 3 颗命中红球，形成稳健正配对差
+            var reds = Array(d.reds.prefix(3))
+            let rest = Array(UInt8(1)...UInt8(33)).filter { !d.reds.contains($0) }
+            var pool = rest
+            for i in 0..<3 {
+                let j = i + Int(rng.next() % UInt64(pool.count - i))
+                pool.swapAt(i, j)
+                reds.append(pool[i])
+            }
+            return SnapshotTicket(group: group, style: style, rank: rank, reds: reds.sorted(), blue: d.blue, antiCrowdingScore: 70, structureScore: 0, modeledPostTaxEV: 1.0)
+        }
+        if let st = style, st == degradeStyle, let d = targetDraw {
+            // 刻意避开所有开奖红球，制造真实退化
+            var pool = Array(UInt8(1)...UInt8(33)).filter { !d.reds.contains($0) }
+            for i in 0..<6 {
+                let j = i + Int(rng.next() % UInt64(pool.count - i))
+                pool.swapAt(i, j)
+            }
+            let b = UInt8(((Int(d.blue) % 16) + 1))
+            return SnapshotTicket(group: group, style: style, rank: rank, reds: Array(pool.prefix(6)).sorted(), blue: b, antiCrowdingScore: 50, structureScore: 0, modeledPostTaxEV: 1.0)
+        }
+        var bag = Array(UInt8(1)...UInt8(33))
+        for i in 0..<6 {
+            let j = i + Int(rng.next() % UInt64(33 - i))
+            bag.swapAt(i, j)
+        }
+        let b = UInt8((rng.next() % 16) + 1)
+        return SnapshotTicket(group: group, style: style, rank: rank, reds: Array(bag.prefix(6)).sorted(), blue: b, antiCrowdingScore: 60, structureScore: 0, modeledPostTaxEV: 1.0)
+    }
+
+    for style in RecommendationStyle.allCases {
+        for r in 1...5 {
+            tickets.append(randTicket(group: .style, style: style, rank: r))
+        }
+    }
+    for r in 1...20 {
+        tickets.append(randTicket(group: .randomControl, style: nil, rank: r))
+    }
+    return RecommendationSnapshot(
+        targetIssue: issue,
+        policyVersionTag: "v1.0",
+        tunerVersionTag: "t1.0",
+        isSpecialProvisionActive: false,
+        redProbs: [Double](repeating: 1.0 / 33.0, count: 33),
+        blueProbs: [Double](repeating: 1.0 / 16.0, count: 16),
+        styleWeightsAtCapture: AutoTunerState.uniformWeightsMap,
+        tickets: tickets,
+        randomSeed: RecommendationSnapshot.makeSeed(forIssue: issue)
+    )
 }
 
 func runRealSeedAudit(path: String) throws {
@@ -346,9 +599,77 @@ func runVaultAnalysis(vaultPath: String, seedPath: String, outMarkdownPath: Stri
     }
 }
 
+func runDeviationReport(vaultPath: String, seedPath: String, outMarkdownPath: String?) throws {
+    let vaultData = try Data(contentsOf: URL(fileURLWithPath: vaultPath))
+    let vault = try VaultSnapshot.makeDecoder().decode(VaultSnapshot.self, from: vaultData)
+    let seedData = try Data(contentsOf: URL(fileURLWithPath: seedPath))
+    let draws = HistoryParser.parseJSON(HistoryParser.decodeData(seedData))
+
+    let md = DeviationEngine.renderMarkdownReport(vault: vault, draws: draws)
+    if let outMarkdownPath {
+        try md.write(to: URL(fileURLWithPath: outMarkdownPath), atomically: true, encoding: .utf8)
+        print("Deviation report written to \(outMarkdownPath)")
+    } else {
+        print(md)
+    }
+}
+
+func runNullSimulation(issues: Int, trajectories: Int = 200) throws {
+    print("\n=== Pure-Null Monte Carlo Simulation (\(trajectories) trajectories x \(issues) draws) ===")
+    var ebhFalseAlarms = 0
+    var autoTuneTriggered = 0
+    var circuitBreakerTriggered = 0
+
+    for idx in 1...trajectories {
+        var rng = SeededRNG(seed: UInt64(idx * 104729 + 17))
+        var snaps: [RecommendationSnapshot] = []
+        var draws: [DrawRecord] = []
+        snaps.reserveCapacity(issues)
+        draws.reserveCapacity(issues)
+        for t in 1...issues {
+            let iss = String(2025000 + t)
+            snaps.append(makeSyntheticSnapshot(issue: iss, rng: &rng))
+            draws.append(drawRandomRecord(issue: iss, rng: &rng))
+        }
+        let (finalState, actions) = AutoTuner.step(state: .initial, snapshots: snaps, draws: draws)
+        let eVals = RecommendationStyle.allCases.map { finalState.eUp[$0.rawValue]?.eValue ?? 1.0 }
+        let (_, kStar) = SequentialEvidence.eBH(eValues: eVals, alpha: AutoTuner.alphaGate)
+        if kStar > 0 { ebhFalseAlarms += 1 }
+        if actions.contains(where: { $0.kind == .autoTune }) || finalState.regimeState == .activeWeighted {
+            autoTuneTriggered += 1
+        }
+        if actions.contains(where: { $0.kind == .autoRollback }) {
+            circuitBreakerTriggered += 1
+        }
+    }
+
+    let ebhRate = Double(ebhFalseAlarms) / Double(trajectories) * 100.0
+    let tuneRate = Double(autoTuneTriggered) / Double(trajectories) * 100.0
+    let cbRate = Double(circuitBreakerTriggered) / Double(trajectories) * 100.0
+    print(String(format: "e-BH False Alarm Rate: %.2f%% (%d/%d)", ebhRate, ebhFalseAlarms, trajectories))
+    print(String(format: "AutoTuner False Weighting Rate: %.2f%% (%d/%d)", tuneRate, autoTuneTriggered, trajectories))
+    print(String(format: "Downside Circuit Breaker Trigger Rate: %.2f%% (%d/%d)", cbRate, circuitBreakerTriggered, trajectories))
+    if tuneRate > 5.0 || ebhRate > 5.0 {
+        throw AssertionError(description: "Null false-alarm rate exceeded 5% safety bound!")
+    }
+}
+
 do {
     let args = CommandLine.arguments
-    if let vIdx = args.firstIndex(of: "--analyze-vault"), vIdx + 2 < args.count {
+    if let dIdx = args.firstIndex(of: "--deviation-report"), dIdx + 2 < args.count {
+        let vaultPath = args[dIdx + 1]
+        let seedPath = args[dIdx + 2]
+        let outPath: String?
+        if let oIdx = args.firstIndex(of: "--out-md"), oIdx + 1 < args.count {
+            outPath = args[oIdx + 1]
+        } else {
+            outPath = nil
+        }
+        try runDeviationReport(vaultPath: vaultPath, seedPath: seedPath, outMarkdownPath: outPath)
+    } else if let sIdx = args.firstIndex(of: "--simulate-null"), sIdx + 1 < args.count,
+              let issues = Int(args[sIdx + 1]), issues > 0 {
+        try runNullSimulation(issues: issues)
+    } else if let vIdx = args.firstIndex(of: "--analyze-vault"), vIdx + 2 < args.count {
         let vaultPath = args[vIdx + 1]
         let seedPath = args[vIdx + 2]
         let outPath: String?

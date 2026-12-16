@@ -6,6 +6,7 @@ public struct PurchaseAnalyticsView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @State private var showDeviationAnalysis = false
 
     public init() {}
 
@@ -14,6 +15,7 @@ public struct PurchaseAnalyticsView: View {
         return NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    deviationEntryBanner
                     probabilitySummaryCard(report)
                     personalBiasCard(report.personalBias)
                     attributionCard(title: "分来源 / 流派实盘归因", buckets: report.bySourceOrStyle)
@@ -31,7 +33,38 @@ public struct PurchaseAnalyticsView: View {
                     Button("完成") { dismiss() }
                 }
             }
+            .sheet(isPresented: $showDeviationAnalysis) {
+                DeviationAnalysisView()
+            }
         }
+    }
+
+    private var deviationEntryBanner: some View {
+        Button {
+            Haptics.light()
+            showDeviationAnalysis = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "waveform.path.ecg.rectangle")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(AppTheme.emerald)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("五维偏差与闭环审计看板")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                    Text("\(appState.tunerState.regimeState.rawValue) · 已结算 \(appState.tunerState.settledIssuesCount) 期（含机选对照）")
+                        .font(.caption2)
+                        .monoNumeric()
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.textSecondary(scheme))
+            }
+            .bentoCard(padding: 14)
+        }
+        .buttonStyle(.plain)
     }
 
     private func probabilitySummaryCard(_ r: PurchaseAnalyticsReport) -> some View {

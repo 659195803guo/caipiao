@@ -18,6 +18,8 @@ public final class LocalStore: Sendable {
     private static let policiesFileName = "ssq_policies_v2.json"
     private static let configFileName = "ssq_config_v2.json"
     private static let journalFileName = "ssq_journal_v2.json"
+    private static let snapshotsFileName = "ssq_snapshots_v2.json"
+    private static let tunerFileName = "ssq_tuner_v2.json"
     private static let widgetSnapshotName = "widget_snapshot.json"
 
     public struct AppConfig: Codable, Sendable, Equatable {
@@ -171,6 +173,22 @@ public final class LocalStore: Sendable {
 
     public func saveJournal(_ journal: [EvolutionJournalEntry]) {
         writeJSON(journal, fileName: Self.journalFileName, to: baseDirectory)
+    }
+
+    public func loadSnapshots() -> [RecommendationSnapshot] {
+        readJSON(Self.snapshotsFileName, from: baseDirectory) ?? []
+    }
+
+    public func saveSnapshots(_ snapshots: [RecommendationSnapshot]) {
+        writeJSON(snapshots, fileName: Self.snapshotsFileName, to: baseDirectory)
+    }
+
+    public func loadTunerState() -> AutoTunerState {
+        readJSON(Self.tunerFileName, from: baseDirectory) ?? .initial
+    }
+
+    public func saveTunerState(_ state: AutoTunerState) {
+        writeJSON(state, fileName: Self.tunerFileName, to: baseDirectory)
     }
 
     public func writeWidgetSnapshot(_ snapshot: WidgetSharedSnapshot) {

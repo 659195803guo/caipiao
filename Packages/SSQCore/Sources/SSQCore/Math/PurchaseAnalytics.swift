@@ -415,6 +415,22 @@ public enum PurchaseAnalytics {
             }
         }
         lines.append("")
+        if !vault.snapshots.isEmpty {
+            let dev = DeviationEngine.analyze(
+                snapshots: vault.snapshots,
+                tickets: vault.tickets,
+                draws: draws,
+                tunerState: vault.tunerState,
+                budgetConfig: vault.budgetConfig
+            )
+            lines.append("## 6. 偏差分析与序贯门控摘要")
+            lines.append("")
+            lines.append("- 自动闭环状态：**\(vault.tunerState.regimeState.rawValue)**（版本 `\(vault.tunerState.versionTag)`，已结算 \(dev.settledIssues) 期快照）")
+            for tip in dev.honestSummary {
+                lines.append("- \(tip)")
+            }
+            lines.append("")
+        }
         return lines.joined(separator: "\n")
     }
 }

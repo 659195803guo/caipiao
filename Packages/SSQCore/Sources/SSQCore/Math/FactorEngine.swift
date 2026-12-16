@@ -184,7 +184,8 @@ public enum FactorEngine {
         state: CausalRunningState,
         weights: [Double],
         tau: Double = 15.0,
-        useLinearPool: Bool = false
+        useLinearPool: Bool = false,
+        temperatureScale: Double = 1.0
     ) -> RedDistributionOutput {
         let T = Double(max(1, state.drawCount))
         let p0 = 6.0 / 33.0
@@ -242,12 +243,13 @@ public enum FactorEngine {
         let wSum = max(1e-12, wVec.reduce(0.0, +))
         wVec = wVec.map { $0 / wSum }
 
+        let effectiveTau = tau * max(1.0, temperatureScale)
         let factors = [f0, f1, f2, f3, f4, f5]
         let probs: [Double]
         if useLinearPool {
             var mixed = [Double](repeating: 0.0, count: 33)
             for k in 0..<6 where wVec[k] > 0 {
-                let expertDist = SpecialFunctions.stableSoftmax(factors[k], tau: tau)
+                let expertDist = SpecialFunctions.stableSoftmax(factors[k], tau: effectiveTau)
                 for i in 0..<33 {
                     mixed[i] += wVec[k] * expertDist[i]
                 }
@@ -260,7 +262,7 @@ public enum FactorEngine {
                     logits[i] += wVec[k] * factors[k][i]
                 }
             }
-            probs = SpecialFunctions.stableSoftmax(logits, tau: tau)
+            probs = SpecialFunctions.stableSoftmax(logits, tau: effectiveTau)
         }
 
         return RedDistributionOutput(probs: probs, factors: factors, effectiveWeights: wVec, coocActive: coocActive)
@@ -270,7 +272,8 @@ public enum FactorEngine {
         state: CausalRunningState,
         weights: [Double],
         tau: Double = 10.0,
-        useLinearPool: Bool = false
+        useLinearPool: Bool = false,
+        temperatureScale: Double = 1.0
     ) -> BlueDistributionOutput {
         let T = Double(max(1, state.drawCount))
         let p0 = 1.0 / 16.0
@@ -306,12 +309,13 @@ public enum FactorEngine {
         let wSum = max(1e-12, wVec.reduce(0.0, +))
         wVec = wVec.map { $0 / wSum }
 
+        let effectiveTau = tau * max(1.0, temperatureScale)
         let factors = [f0, f1, f2, f3, f4]
         let probs: [Double]
         if useLinearPool {
             var mixed = [Double](repeating: 0.0, count: 16)
             for k in 0..<5 {
-                let expertDist = SpecialFunctions.stableSoftmax(factors[k], tau: tau)
+                let expertDist = SpecialFunctions.stableSoftmax(factors[k], tau: effectiveTau)
                 for j in 0..<16 {
                     mixed[j] += wVec[k] * expertDist[j]
                 }
@@ -324,23 +328,28 @@ public enum FactorEngine {
                     logits[j] += wVec[k] * factors[k][j]
                 }
             }
-            probs = SpecialFunctions.stableSoftmax(logits, tau: tau)
+            probs = SpecialFunctions.stableSoftmax(logits, tau: effectiveTau)
         }
 
         return BlueDistributionOutput(probs: probs, factors: factors, effectiveWeights: wVec)
     }
 
     /// 极冷回补风格专用单号分布（仅融合冷偏与遗漏双因子，tau = 8.0）
-    public static func computeClassicColdDistributions(state: CausalRunningState) -> (red: [Double], blue: [Double]) {
+    public static func computeClassicColdDistributions(
+        state: CausalRunningState,
+        temperatureScale: Double = 1.0
+    ) -> (red: [Double], blue: [Double]) {
         let redOut = computeRedDistribution(
             state: state,
             weights: [0.0, 0.50, 0.50, 0.0, 0.0, 0.0],
-            tau: 8.0
+            tau: 8.0,
+            temperatureScale: temperatureScale
         )
         let blueOut = computeBlueDistribution(
             state: state,
             weights: [0.0, 0.50, 0.50, 0.0, 0.0],
-            tau: 8.0
+            tau: 8.0,
+            temperatureScale: temperatureScale
         )
         return (redOut.probs, blueOut.probs)
     }

@@ -57,6 +57,8 @@ targets:
           - UIInterfaceOrientationPortrait
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
+        NSCameraUsageDescription: "用于拍摄双色球纸质彩票并在本地离线识别号码入账"
+        NSPhotoLibraryUsageDescription: "用于从相册选取彩票照片并在本地离线识别号码入账"
     dependencies:
       - package: SSQCore
       - target: SSQWidgetExtension

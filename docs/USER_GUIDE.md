@@ -151,3 +151,20 @@ App 引擎已严格内置 **2026 年 2 月 1 日（第 `2026014` 期）** 起执
 > 安装与云端打包步骤详参：[docs/INSTALL_GUIDE.md](INSTALL_GUIDE.md) · 无线更新与云备份详参：[docs/CLOUD_SYNC_GUIDE.md](CLOUD_SYNC_GUIDE.md)
 
 </details>
+
+---
+
+## 9. 五维购彩偏差分析、拍照 OCR 录单与全自动闭环
+
+1. **每期快照与机选对照组**：每次生成下期推荐时，系统自动把全部 20 注推荐（4 流派 × Top-5）与 20 注基于当期期号 `SHA-256` 确定性种子的「机选对照组」写入本地快照。
+2. **一键「我买了这注」与拍照 OCR 录单**：
+   - 在推荐页点击任意注码下方的 **「我买了这注」**，选择倍数后立即记录到选号本并**冻结当期快照（SHA-256 存证）**；系统同步执行月度预算上限、2024 年 12 号公告万元税负悬崖及连亏追损提醒。
+   - 在选号本点击 **「+ 录单」**，支持 **拍照或从相册选取纸质双色球彩票**，通过 iOS 本地 `Vision` OCR 离线识别期号、倍数与多注号码，核对后可一键批量入账并自动关联当期快照。
+3. **五维偏差审计（推荐页顶部状态条 / 选号本「偏差」/「研究」页可进入）**：
+   - **命中偏差**：红/蓝球命中数、2026 双状态对齐任一奖 SMR、Kish 有效样本量（DEFF/ESS）与 95% 区间；
+   - **概率校准**：$O(33\times 6)$ 条件伯努利 DP 精确子集对数损失、DP-PIT 10 桶、Czado 离散 PIT、降序秩均值与自适应 ECE；
+   - **宏观结构偏差**：10 项指标方差压缩比 $F_{\text{comp}}$ 与动态追踪相关；
+   - **策略对照与序贯 e-BH**：4 流派 vs 随机对照 + 实买 vs 未选中聚合差，采用任意时刻有效下注鞅（aGRAPA/ONS）与 PrPl-EB 置信序列；
+   - **经济与预算纪律**：区分可检验的固定奖 ROI 偏差、账面净现金流与模型估计的反拥挤 EV 增量。
+4. **全自动门控闭环**：冷启动 60 期及未过 e-BH 门控（首档 $E\uparrow \ge 80$）时权重锁定均匀，首推按 2026 税后反拥挤 EV 排序；仅当统计证据充分时自动执行强先验收缩调权，发生退化（$E\downarrow \ge 10$ 或 Page-CUSUM $\ge 15.27$）时自动熔断回滚至均匀并写入演进日志。
+5. **Mac 端长期报告**：在 Mac 终端运行 `swift run --package-path Packages/SSQCore -c release SSQCoreRunner --deviation-report <vault.json> SSQApp/Resources/SSQSeedData.json --out-md report.md` 即可导出完整 Markdown 审计报告（完整理论详参 [deviation_kb_final.md](deviation_kb_final.md)）。

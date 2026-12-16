@@ -29,6 +29,12 @@ swift test --package-path Packages/SSQCore
 
 # 3) 校验并更新历史种子数据
 python3 scripts/fetch_ssq_seed.py --validate-only
+
+# 4) 纯随机原假设 Monte Carlo 蒙特卡洛闭环误报校验（500 期）
+swift run --package-path Packages/SSQCore -c release SSQCoreRunner --simulate-null 500
+
+# 5) Mac 端输出五维偏差分析与闭环自进化 Markdown 报告
+swift run --package-path Packages/SSQCore -c release SSQCoreRunner --deviation-report /path/to/ssq_vault.json SSQApp/Resources/SSQSeedData.json --out-md deviation_report.md
 ```
 
 ---
@@ -36,6 +42,7 @@ python3 scripts/fetch_ssq_seed.py --validate-only
 ## 3. 详细文档
 
 - 软件使用说明（每期实战、5 大页面图解、2026 新规与常见问题）：[docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+- 偏差分析与自动闭环融合理论知识库：[docs/deviation_kb_final.md](docs/deviation_kb_final.md)（[Antigravity 版](docs/deviation_kb_antigravity.md) · [Gemini 版](docs/deviation_kb_gemini.md)）
 - 无线应用内更新与免费云端同步备份指南（AltStore OTA + 私有云/iCloud + Mac 归档）：[docs/CLOUD_SYNC_GUIDE.md](docs/CLOUD_SYNC_GUIDE.md)
 - iPhone 17 Pro 打包、AltStore 安装与桌面小组件教程：[docs/INSTALL_GUIDE.md](docs/INSTALL_GUIDE.md)
 - 定量数学架构规范：[docs/research_report.md](docs/research_report.md)

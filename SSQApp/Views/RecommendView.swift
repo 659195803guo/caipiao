@@ -10,6 +10,9 @@ public struct RecommendView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.openURL) private var openURL
     @State private var showUserGuide = false
+    @State private var showDeviationAnalysis = false
+    @State private var purchaseConfirmTicket: RecommendedTicket?
+    @State private var draftMultiplier: Int = 1
     public var onOpenInspector: () -> Void
 
     public init(onOpenInspector: @escaping () -> Void) {
@@ -25,6 +28,7 @@ public struct RecommendView: View {
                 }
                 obsidianHeroCard
                 bentoOverviewGrid
+                autoTunerStatusStrip
                 styleSelectorRow
                 ticketRecommendationList
             }
@@ -35,6 +39,12 @@ public struct RecommendView: View {
         .scrollIndicators(.hidden)
         .sheet(isPresented: $showUserGuide) {
             UserGuideView()
+        }
+        .sheet(isPresented: $showDeviationAnalysis) {
+            DeviationAnalysisView()
+        }
+        .sheet(item: $purchaseConfirmTicket) { ticket in
+            purchaseConfirmationSheet(for: ticket)
         }
     }
 
@@ -248,6 +258,51 @@ public struct RecommendView: View {
         .bentoCard(padding: 14)
     }
 
+    private var autoTunerStatusStrip: some View {
+        let tuner = appState.tunerState
+        let maxE = tuner.eUp.values.map(\.eValue).max() ?? 1.0
+        let semantic: String
+        if maxE >= 80 && tuner.regimeState == .activeWeighted {
+            semantic = "e-BH 已放行加权（受熔断监控）"
+        } else if maxE >= 20 {
+            semantic = String(format: "单项提示 E↑=%.1f（未过 e-BH 门控）", maxE)
+        } else if maxE >= 5 {
+            semantic = String(format: "轻微波动 E↑=%.1f（维持均匀）", maxE)
+        } else {
+            semantic = "当前 ≈ 纯随机 · 首推按反拥挤 EV 排序"
+        }
+
+        return Button {
+            Haptics.light()
+            showDeviationAnalysis = true
+        } label: {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(tuner.regimeState == .activeWeighted ? AppTheme.emerald : AppTheme.blueBallMid)
+                    .frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(tuner.regimeState.rawValue) (\(tuner.versionTag)) · 已结算 \(tuner.settledIssuesCount) 期")
+                        .font(.caption.weight(.bold))
+                        .monoNumeric()
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                    Text(semantic)
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                        .lineLimit(1)
+                }
+                Spacer()
+                Text("偏差审计")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(AppTheme.emerald)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(AppTheme.textSecondary(scheme))
+            }
+            .bentoCard(padding: 13)
+        }
+        .buttonStyle(.plain)
+    }
+
     private var styleSelectorRow: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -314,12 +369,23 @@ public struct RecommendView: View {
             }
 
             ForEach(Array(tickets.enumerated()), id: \.element.id) { idx, ticket in
+                let isTopPick = appState.topPickTicket?.reds == ticket.reds && appState.topPickTicket?.blue == ticket.blue
+                let isBought = appState.isRecommendedTicketPurchased(ticket)
+
                 PerforatedTicketContainer(notchYFraction: 0.60) {
                     VStack(alignment: .leading, spacing: 12) {
-                        HStack {
+                        HStack(spacing: 6) {
                             Text("方案 #\(idx + 1) · \(ticket.style.shortTitle)")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(AppTheme.textPrimary(scheme))
+                            if isTopPick {
+                                Text(appState.tunerState.regimeState == .activeWeighted ? "本期首推 · 加权" : "本期首推 · 反拥挤 EV")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(AppTheme.blueBallMid.opacity(0.16)))
+                                    .foregroundStyle(AppTheme.blueBallMid)
+                            }
                             Spacer()
                             Text(String(format: "反拥挤 %.0f 分", ticket.antiCrowdingScore))
                                 .font(.caption2.weight(.bold))
@@ -344,7 +410,7 @@ public struct RecommendView: View {
                             .foregroundStyle(AppTheme.textSecondary(scheme))
                     }
                 } bottomContent: {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("结构 \(String(format: "%.2f", ticket.structureScore))")
                                 .font(.caption2.weight(.medium))
@@ -368,34 +434,131 @@ public struct RecommendView: View {
                             Text("复制")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(AppTheme.textPrimary(scheme))
-                                .padding(.horizontal, 14)
+                                .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .background(Capsule().fill(AppTheme.cardElevated(scheme)))
                         }
                         .buttonStyle(.plain)
 
-                        Button {
-                            appState.saveTicket(
-                                reds: ticket.reds,
-                                blue: ticket.blue,
-                                style: ticket.style,
-                                isPurchased: false,
-                                source: .recommended,
-                                antiCrowdingScoreAtEntry: ticket.antiCrowdingScore,
-                                structureScoreAtEntry: ticket.structureScore
-                            )
-                        } label: {
-                            Text("入本")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.primaryCTAForeground(scheme))
-                                .padding(.horizontal, 16)
+                        if isBought {
+                            Text("已买")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(AppTheme.emerald)
+                                .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
-                                .background(Capsule().fill(AppTheme.primaryCTA(scheme)))
+                                .background(Capsule().fill(AppTheme.emeraldSoft))
+                        } else {
+                            Button {
+                                Haptics.medium()
+                                draftMultiplier = 1
+                                purchaseConfirmTicket = ticket
+                            } label: {
+                                Text("我买了这注")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primaryCTAForeground(scheme))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(Capsule().fill(AppTheme.primaryCTA(scheme)))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
         }
+    }
+
+    private func purchaseConfirmationSheet(for ticket: RecommendedTicket) -> some View {
+        let guardEval = appState.evaluatePurchaseGuard(multiplier: draftMultiplier)
+        let quickMults = [1, 2, 3, 5]
+        return NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("确认标记实买 · 第 \(appState.nextExpectedIssue) 期")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                    Text(ticket.formattedString)
+                        .font(.title3.weight(.bold))
+                        .monoNumeric()
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                    Text("标记实买后将立即冻结本期推荐与随机对照快照（SHA-256 防篡改），开奖后自动纳入五维偏差审计。")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                }
+                .bentoCard(padding: 14)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("投注倍数")
+                            .font(.subheadline.weight(.bold))
+                        Spacer()
+                        Text("投入 ¥\(draftMultiplier * 2)")
+                            .font(.subheadline.weight(.bold))
+                            .monoNumeric()
+                            .foregroundStyle(AppTheme.emerald)
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach(quickMults, id: \.self) { m in
+                            Button {
+                                Haptics.selection()
+                                draftMultiplier = m
+                            } label: {
+                                Text("\(m)倍")
+                                    .font(.caption.weight(.bold))
+                                    .monoNumeric()
+                                    .foregroundStyle(draftMultiplier == m ? AppTheme.primaryCTAForeground(scheme) : AppTheme.textPrimary(scheme))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(Capsule().fill(draftMultiplier == m ? AppTheme.primaryCTA(scheme) : AppTheme.cardElevated(scheme)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Stepper("自定义倍数：\(draftMultiplier) 倍", value: $draftMultiplier, in: 1...99)
+                        .font(.caption.weight(.medium))
+                        .monoNumeric()
+
+                    ForEach(guardEval.warnings, id: \.self) { warn in
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.amber)
+                            Text(warn)
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.textPrimary(scheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(AppTheme.amber.opacity(0.15)))
+                    }
+                }
+                .bentoCard(padding: 14)
+
+                Spacer()
+            }
+            .padding(16)
+            .background(AppTheme.canvas(scheme).ignoresSafeArea())
+            .navigationTitle("确认实买注单")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { purchaseConfirmTicket = nil }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确认实买") {
+                        let res = appState.markRecommendedTicketPurchased(ticket, multiplier: draftMultiplier)
+                        if res.allowed {
+                            purchaseConfirmTicket = nil
+                        }
+                    }
+                    .fontWeight(.bold)
+                    .disabled(!guardEval.allowed)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }

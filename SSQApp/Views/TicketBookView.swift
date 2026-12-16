@@ -10,6 +10,7 @@ public struct TicketBookView: View {
     @State private var draftBudget: Double = 200.0
     @State private var showAddPurchase = false
     @State private var showAnalytics = false
+    @State private var showDeviation = false
 
     public init() {}
 
@@ -42,6 +43,9 @@ public struct TicketBookView: View {
         .sheet(isPresented: $showAnalytics) {
             PurchaseAnalyticsView()
         }
+        .sheet(isPresented: $showDeviation) {
+            DeviationAnalysisView()
+        }
     }
 
     private var headerRow: some View {
@@ -57,6 +61,19 @@ public struct TicketBookView: View {
             }
             Spacer()
             HStack(spacing: 6) {
+                Button {
+                    Haptics.light()
+                    showDeviation = true
+                } label: {
+                    Text("偏差")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(AppTheme.card(scheme)))
+                        .overlay(Capsule().strokeBorder(AppTheme.border(scheme), lineWidth: 1))
+                }
+
                 Button {
                     Haptics.light()
                     showAnalytics = true

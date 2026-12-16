@@ -37,4 +37,21 @@ public enum NotificationManager {
         }
         return true
     }
+
+    /// 自动调权 / 熔断回滚 / 开奖偏差摘要即时通知（仅在用户已授权时静默投递）
+    public static func postImmediateNotification(id: String, title: String, body: String) async {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1.0, repeats: false)
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+        try? await center.add(request)
+    }
 }

@@ -8,7 +8,8 @@ public enum TicketOptimizer {
         style: RecommendationStyle,
         isSpecialProvisionActive: Bool,
         topK: Int = 5,
-        seed: UInt64? = nil
+        seed: UInt64? = nil,
+        temperatureScale: Double = 1.0
     ) -> [RecommendedTicket] {
         var rng = SeededRNG(seed: seed ?? UInt64.random(in: 1...UInt64.max))
         let lut = MacroLUT.shared
@@ -16,12 +17,23 @@ public enum TicketOptimizer {
         let pRed: [Double]
         let pBlue: [Double]
         if style == .classicCold {
-            let cold = FactorEngine.computeClassicColdDistributions(state: state)
+            let cold = FactorEngine.computeClassicColdDistributions(
+                state: state,
+                temperatureScale: temperatureScale
+            )
             pRed = cold.red
             pBlue = cold.blue
         } else {
-            pRed = FactorEngine.computeRedDistribution(state: state, weights: policy.redWeights).probs
-            pBlue = FactorEngine.computeBlueDistribution(state: state, weights: policy.blueWeights).probs
+            pRed = FactorEngine.computeRedDistribution(
+                state: state,
+                weights: policy.redWeights,
+                temperatureScale: temperatureScale
+            ).probs
+            pBlue = FactorEngine.computeBlueDistribution(
+                state: state,
+                weights: policy.blueWeights,
+                temperatureScale: temperatureScale
+            ).probs
         }
 
         let styleWeights = style.weights(specialProvisionActive: isSpecialProvisionActive)
@@ -139,7 +151,8 @@ public enum TicketOptimizer {
         state: CausalRunningState,
         policy: PolicyVersion,
         isSpecialProvisionActive: Bool,
-        topK: Int = 5
+        topK: Int = 5,
+        temperatureScale: Double = 1.0
     ) -> [RecommendationStyle: [RecommendedTicket]] {
         var result: [RecommendationStyle: [RecommendedTicket]] = [:]
         for style in RecommendationStyle.allCases {
@@ -148,7 +161,8 @@ public enum TicketOptimizer {
                 policy: policy,
                 style: style,
                 isSpecialProvisionActive: isSpecialProvisionActive,
-                topK: topK
+                topK: topK,
+                temperatureScale: temperatureScale
             )
         }
         return result

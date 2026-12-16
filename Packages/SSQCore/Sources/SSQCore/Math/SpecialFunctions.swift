@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// 零第三方依赖数值特殊函数与确定性 RNG
 public enum SpecialFunctions {
@@ -101,6 +102,200 @@ public enum SpecialFunctions {
             return [Double](repeating: uniform, count: logits.count)
         }
         return exps.map { $0 / sumExp }
+    }
+
+    /// 组合对数 ln C(n, k)
+    public static func logComb(n: Int, k: Int) -> Double {
+        guard k >= 0 && k <= n else { return -.infinity }
+        if k == 0 || k == n { return 0.0 }
+        return lgamma(Double(n + 1)) - lgamma(Double(k + 1)) - lgamma(Double(n - k + 1))
+    }
+
+    /// 精确超几何分布 PMF: P(X = k) for Hypergeom(N, K, n)
+    public static func hypergeometricPMF(k: Int, N: Int = 33, K: Int = 6, n: Int = 6) -> Double {
+        let minK = max(0, n + K - N)
+        let maxK = min(n, K)
+        guard k >= minK && k <= maxK else { return 0.0 }
+        let logP = logComb(n: K, k: k) + logComb(n: N - K, k: n - k) - logComb(n: N, k: n)
+        return exp(logP)
+    }
+
+    /// Wilson 得分区间
+    public static func wilsonInterval(
+        successes: Int,
+        trials: Int,
+        z: Double = 1.959963984540054
+    ) -> (lower: Double, upper: Double) {
+        guard trials > 0 else { return (0.0, 1.0) }
+        let n = Double(trials)
+        let p = max(0.0, min(1.0, Double(successes) / n))
+        let z2 = z * z
+        let denom = 1.0 + z2 / n
+        let center = (p + z2 / (2.0 * n)) / denom
+        let half = (z / denom) * sqrt(max(0.0, p * (1.0 - p) / n + z2 / (4.0 * n * n)))
+        return (max(0.0, center - half), min(1.0, center + half))
+    }
+
+    /// Clopper-Pearson 精确二项置信区间（基于精确二项尾概率二分反转）
+    public static func clopperPearsonInterval(
+        successes: Int,
+        trials: Int,
+        alpha: Double = 0.05
+    ) -> (lower: Double, upper: Double) {
+        guard trials > 0 else { return (0.0, 1.0) }
+        let x = max(0, min(trials, successes))
+        func binomUpperTail(p: Double, kStart: Int) -> Double {
+            if p <= 0.0 { return kStart <= 0 ? 1.0 : 0.0 }
+            if p >= 1.0 { return 1.0 }
+            let lp = log(p)
+            let lq = log(1.0 - p)
+            var s = 0.0
+            for k in kStart...trials {
+                s += exp(logComb(n: trials, k: k) + Double(k) * lp + Double(trials - k) * lq)
+            }
+            return min(1.0, s)
+        }
+        func binomLowerTail(p: Double, kEnd: Int) -> Double {
+            if p <= 0.0 { return 1.0 }
+            if p >= 1.0 { return kEnd >= trials ? 1.0 : 0.0 }
+            let lp = log(p)
+            let lq = log(1.0 - p)
+            var s = 0.0
+            for k in 0...kEnd {
+                s += exp(logComb(n: trials, k: k) + Double(k) * lp + Double(trials - k) * lq)
+            }
+            return min(1.0, s)
+        }
+        let lower: Double
+        if x == 0 {
+            lower = 0.0
+        } else {
+            var lo = 0.0
+            var hi = Double(x) / Double(trials)
+            for _ in 0..<60 {
+                let mid = 0.5 * (lo + hi)
+                if binomUpperTail(p: mid, kStart: x) < alpha * 0.5 {
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+            lower = 0.5 * (lo + hi)
+        }
+        let upper: Double
+        if x == trials {
+            upper = 1.0
+        } else {
+            var lo = Double(x) / Double(trials)
+            var hi = 1.0
+            for _ in 0..<60 {
+                let mid = 0.5 * (lo + hi)
+                if binomLowerTail(p: mid, kEnd: x) < alpha * 0.5 {
+                    hi = mid
+                } else {
+                    lo = mid
+                }
+            }
+            upper = 0.5 * (lo + hi)
+        }
+        return (lower, upper)
+    }
+
+    /// 标准正态 CDF Φ(x)
+    public static func normalCDF(_ x: Double) -> Double {
+        0.5 * erfc(-x / sqrt(2.0))
+    }
+
+    /// Acklam 标准正态逆 CDF Φ⁻¹(p)（精度 < 1e-9）
+    public static func normalInverseCDF(_ p: Double) -> Double {
+        let clamped = max(1e-15, min(1.0 - 1e-15, p))
+        let a = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02,
+                 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00]
+        let b = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02,
+                 6.680131188771972e+01, -1.328068155288572e+01]
+        let c = [-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00,
+                 -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00]
+        let d = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00]
+        let pLow = 0.02425
+        let pHigh = 1.0 - pLow
+        if clamped < pLow {
+            let q = sqrt(-2.0 * log(clamped))
+            return (((((c[0]*q + c[1])*q + c[2])*q + c[3])*q + c[4])*q + c[5]) /
+                   ((((d[0]*q + d[1])*q + d[2])*q + d[3])*q + 1.0)
+        } else if clamped <= pHigh {
+            let q = clamped - 0.5
+            let r = q * q
+            return (((((a[0]*r + a[1])*r + a[2])*r + a[3])*r + a[4])*r + a[5]) * q /
+                   (((((b[0]*r + b[1])*r + b[2])*r + b[3])*r + b[4])*r + 1.0)
+        } else {
+            let q = sqrt(-2.0 * log(1.0 - clamped))
+            return -(((((c[0]*q + c[1])*q + c[2])*q + c[3])*q + c[4])*q + c[5]) /
+                    ((((d[0]*q + d[1])*q + d[2])*q + d[3])*q + 1.0)
+        }
+    }
+
+    /// Pearson 卡方拟合优度 p 值
+    public static func chiSquareGOFPValue(observed: [Double], expected: [Double]) -> Double {
+        let count = min(observed.count, expected.count)
+        guard count >= 2 else { return 1.0 }
+        var chi2 = 0.0
+        var validBins = 0
+        for i in 0..<count where expected[i] > 1e-12 {
+            let d = observed[i] - expected[i]
+            chi2 += (d * d) / expected[i]
+            validBins += 1
+        }
+        let df = validBins - 1
+        guard df >= 1 else { return 1.0 }
+        return upperIncompleteGammaQ(a: Double(df) * 0.5, x: chi2 * 0.5)
+    }
+
+    /// Benjamini-Hochberg FDR 校正 q 值
+    public static func bhFDRAdjustedPValues(_ pValues: [Double]) -> [Double] {
+        let m = pValues.count
+        guard m > 0 else { return [] }
+        let sorted = pValues.enumerated().sorted { $0.element < $1.element }
+        var adjusted = [Double](repeating: 1.0, count: m)
+        var runningMin = 1.0
+        for rankDesc in stride(from: m - 1, through: 0, by: -1) {
+            let origIdx = sorted[rankDesc].offset
+            let p = sorted[rankDesc].element
+            let q = min(runningMin, p * Double(m) / Double(rankDesc + 1))
+            runningMin = min(1.0, q)
+            adjusted[origIdx] = runningMin
+        }
+        return adjusted
+    }
+
+    /// Holm 逐步下降多重比较校正
+    public static func holmRejected(_ pValues: [Double], alpha: Double = 0.05) -> [Bool] {
+        let k = pValues.count
+        guard k > 0 else { return [] }
+        let indexed = pValues.enumerated().sorted { $0.element < $1.element }
+        var rejected = [Bool](repeating: false, count: k)
+        for (rank, item) in indexed.enumerated() {
+            if item.element <= alpha / Double(k - rank) {
+                rejected[item.offset] = true
+            } else {
+                break
+            }
+        }
+        return rejected
+    }
+
+    /// SHA-256 十六进制摘要（用于期前快照固化与确定性对照组种子）
+    public static func sha256Hex(_ data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func sha256UInt64(_ string: String) -> UInt64 {
+        let digest = SHA256.hash(data: Data(string.utf8))
+        var val: UInt64 = 0
+        for byte in digest.prefix(8) {
+            val = (val << 8) | UInt64(byte)
+        }
+        return val == 0 ? 1 : val
     }
 }
 

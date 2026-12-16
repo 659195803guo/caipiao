@@ -124,6 +124,7 @@ public struct SavedTicket: Codable, Sendable, Equatable, Identifiable {
     public var isDeleted: Bool
     public var note: String
     public var verifiedPrize: PrizeResult?
+    public var snapshotTicketID: UUID?
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -142,6 +143,7 @@ public struct SavedTicket: Codable, Sendable, Equatable, Identifiable {
         case isDeleted
         case note
         case verifiedPrize
+        case snapshotTicketID
     }
 
     public init(
@@ -160,7 +162,8 @@ public struct SavedTicket: Codable, Sendable, Equatable, Identifiable {
         isPurchased: Bool = false,
         isDeleted: Bool = false,
         note: String = "",
-        verifiedPrize: PrizeResult? = nil
+        verifiedPrize: PrizeResult? = nil,
+        snapshotTicketID: UUID? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -178,6 +181,7 @@ public struct SavedTicket: Codable, Sendable, Equatable, Identifiable {
         self.isDeleted = isDeleted
         self.note = note
         self.verifiedPrize = verifiedPrize
+        self.snapshotTicketID = snapshotTicketID
     }
 
     public init(from decoder: Decoder) throws {
@@ -198,6 +202,7 @@ public struct SavedTicket: Codable, Sendable, Equatable, Identifiable {
         let isDeleted = try c.decodeIfPresent(Bool.self, forKey: .isDeleted) ?? false
         let note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
         let verifiedPrize = try c.decodeIfPresent(PrizeResult.self, forKey: .verifiedPrize)
+        let snapshotTicketID = try c.decodeIfPresent(UUID.self, forKey: .snapshotTicketID)
 
         self.id = id
         self.createdAt = createdAt
@@ -215,6 +220,7 @@ public struct SavedTicket: Codable, Sendable, Equatable, Identifiable {
         self.isDeleted = isDeleted
         self.note = note
         self.verifiedPrize = verifiedPrize
+        self.snapshotTicketID = snapshotTicketID
     }
 
     public var betCost: Double {
