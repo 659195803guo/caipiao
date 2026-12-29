@@ -33,6 +33,7 @@ public struct EvolutionSyncView: View {
             VStack(spacing: 16) {
                 headerRow
                 policyVersionCard
+                shadowSimulationLabCard
                 otaUpdateCard(config: $bindableState.config)
                 cloudVaultCard(config: $bindableState.config)
                 walkForwardSection
@@ -136,12 +137,12 @@ public struct EvolutionSyncView: View {
                     .foregroundStyle(AppTheme.emerald)
             }
 
-            // 6 维红球专家权重分布条
+            // 8 维红球专家权重分布条
             VStack(alignment: .leading, spacing: 6) {
-                Text("红球在线权重分配（含均匀锚点防护）")
+                Text("红球 8 专家在线权重（均匀锚硬下限 ≥25% · 冠军：\(active.activeShadowArm.shortTitle)）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.65))
-                ForEach(0..<min(6, active.redWeights.count), id: \.self) { idx in
+                ForEach(0..<min(FactorEngine.redExpertNames.count, active.redWeights.count), id: \.self) { idx in
                     HStack {
                         Text(FactorEngine.redExpertNames[idx])
                             .font(.caption2)
@@ -161,6 +162,23 @@ public struct EvolutionSyncView: View {
                     }
                 }
             }
+
+            // 6 维蓝球专家 + 三柱权重摘要
+            HStack(spacing: 6) {
+                Text(String(format: "三柱 概率%.0f%% / 典型%.0f%% / EV%.0f%%",
+                            active.pillarWeights.wProb * 100,
+                            active.pillarWeights.wStruct * 100,
+                            active.pillarWeights.wEV * 100))
+                    .font(.system(size: 10, weight: .semibold))
+                    .monoNumeric()
+                    .foregroundStyle(.white.opacity(0.82))
+                Spacer()
+                Text(String(format: "温度 %.2f", active.temperatureScale))
+                    .font(.system(size: 10))
+                    .monoNumeric()
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+            .padding(.top, 2)
 
             if appState.policies.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -184,6 +202,149 @@ public struct EvolutionSyncView: View {
             }
         }
         .bentoCard(hero: true)
+    }
+
+    // MARK: - V2 后台模拟选号实验室（Shadow Simulation Arena）
+
+    private var shadowSimulationLabCard: some View {
+        let arena = appState.shadowArena
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("后台模拟选号实验室 (Shadow Arena)")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                    Text("历史回放 \(arena.warmStartDrawCount) 期 · 影子赛马 \(arena.shadowReplayDraws) 期 · 实盘 \(arena.liveSettledDraws) 期")
+                        .font(.caption2)
+                        .monoNumeric()
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                }
+                Spacer()
+            }
+
+            if appState.isRunningShadowArena {
+                VStack(alignment: .leading, spacing: 4) {
+                    ProgressView(value: appState.shadowArenaProgress)
+                        .tint(AppTheme.emerald)
+                    Text(String(format: "正在后台严格因果回放全量历史与 8 路影子… %.0f%%", appState.shadowArenaProgress * 100))
+                        .font(.caption2)
+                        .monoNumeric()
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    appState.runDeepShadowSimulation(silent: false)
+                } label: {
+                    Text(appState.isRunningShadowArena ? "演练中..." : "全量深度模拟演练")
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(AppTheme.primaryCTA(scheme)))
+                        .foregroundStyle(AppTheme.primaryCTAForeground(scheme))
+                }
+                .disabled(appState.isRunningShadowArena)
+
+                Button {
+                    appState.runMonteCarloCalibration()
+                } label: {
+                    Text(appState.isRunningMonteCarlo ? "压测中..." : "蒙特卡洛压测")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(AppTheme.cardElevated(scheme)))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                }
+                .disabled(appState.isRunningMonteCarlo)
+            }
+
+            if let mc = arena.monteCarloCalibration {
+                HStack(spacing: 6) {
+                    Image(systemName: mc.nullFalsePromotionRate <= 0.02 ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(mc.nullFalsePromotionRate <= 0.02 ? AppTheme.emerald : AppTheme.amber)
+                    Text(mc.summary)
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AppTheme.cardElevated(scheme)))
+            }
+
+            if !arena.armStats.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("8 路影子挑战者排行榜（vs 32 注配对机选对照）")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+
+                    ForEach(Array(arena.armStats.enumerated()), id: \.element.id) { idx, st in
+                        let isChamp = st.arm == arena.activeChampionArm
+                        HStack(spacing: 6) {
+                            Text("#\(idx + 1)")
+                                .font(.system(size: 10, weight: .bold))
+                                .monoNumeric()
+                                .foregroundStyle(isChamp ? AppTheme.emerald : AppTheme.textSecondary(scheme))
+                                .frame(width: 22, alignment: .leading)
+                            Text(st.arm.shortTitle + (isChamp ? " ★" : ""))
+                                .font(.caption2.weight(isChamp ? .bold : .semibold))
+                                .foregroundStyle(isChamp ? AppTheme.emerald : AppTheme.textPrimary(scheme))
+                                .lineLimit(1)
+                            Spacer()
+                            Text(String(format: "红%.2f · W1 %.2f · EV¥%.2f", st.meanRedHits, st.meanWasserstein1, st.meanAfterTaxEV))
+                                .font(.system(size: 10))
+                                .monoNumeric()
+                                .foregroundStyle(AppTheme.textSecondary(scheme))
+                        }
+                        .padding(.vertical, 3)
+                    }
+                    Text(String(format: "机选基准：平均红球 %.2f · W1 球距 %.2f · 蓝命中 %.1f%%", arena.controlMeanRedHits, arena.controlMeanWasserstein1, arena.controlBlueHitRate * 100))
+                        .font(.system(size: 10))
+                        .monoNumeric()
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AppTheme.cardElevated(scheme)))
+            }
+
+            if !arena.recentPostMortems.isEmpty {
+                DisclosureGroup("最近逐期 6 维自我复盘（共 \(arena.recentPostMortems.count) 期）") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(arena.recentPostMortems.prefix(15)) { pm in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text("第 \(pm.issue) 期 · 命中 \(pm.redHits)+\(pm.blueHit ? 1 : 0)")
+                                        .font(.caption2.weight(.bold))
+                                        .monoNumeric()
+                                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                                    Spacer()
+                                    Text(String(format: "W1 %.2f (胜随机%.0f%%)", pm.wasserstein1, pm.wassersteinBeatControlPct))
+                                        .font(.system(size: 10))
+                                        .monoNumeric()
+                                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                                }
+                                Text("荐 \(pm.pickedFormatted) ｜ 开 \(pm.drawnFormatted)")
+                                    .font(.system(size: 10))
+                                    .monoNumeric()
+                                    .foregroundStyle(AppTheme.textSecondary(scheme))
+                                Text("最佳：\(pm.topHelpingExpert) · 拖累：\(pm.topHurtingExpert)")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(AppTheme.textSecondary(scheme))
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(AppTheme.cardElevated(scheme)))
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AppTheme.textPrimary(scheme))
+            }
+        }
+        .bentoCard()
     }
 
     private var walkForwardSection: some View {
@@ -437,17 +598,18 @@ public struct EvolutionSyncView: View {
         }
     }
 
-    // MARK: - 软件无线更新 (AltStore OTA)
+    // MARK: - 软件无线更新与免电脑续签 (SideStore / AltStore)
 
     private func otaUpdateCard(config: Binding<LocalStore.AppConfig>) -> some View {
         let cur = AppUpdateService.currentAppVersion()
+        let activeStore = AppUpdateService.resolvedStore(preferred: config.preferredSideloadStore.wrappedValue)
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("软件无线更新（AltStore OTA）")
+                    Text("软件无线更新与免电脑续签")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(AppTheme.textPrimary(scheme))
-                    Text("当前 v\(cur.version) (Build \(cur.build)) · 无需插线或隔空投送")
+                    Text("当前 v\(cur.version) (Build \(cur.build)) · 通道：\(activeStore.rawValue)")
                         .font(.caption2)
                         .monoNumeric()
                         .foregroundStyle(AppTheme.textSecondary(scheme))
@@ -470,6 +632,21 @@ public struct EvolutionSyncView: View {
                 .disabled(appState.isCheckingUpdate)
             }
 
+            VStack(alignment: .leading, spacing: 6) {
+                Text("签名商店（自动识别优先 SideStore，免电脑手机独立续签）")
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.textSecondary(scheme))
+                Picker("签名商店", selection: config.preferredSideloadStore) {
+                    ForEach(SideloadStorePreference.allCases) { pref in
+                        Text(pref.title).tag(pref)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: config.preferredSideloadStore.wrappedValue) { _, _ in
+                    appState.saveConfigChanges()
+                }
+            }
+
             if let update = appState.availableUpdate {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("新版本可用：v\(update.version) (Build \(update.buildVersion))")
@@ -480,14 +657,15 @@ public struct EvolutionSyncView: View {
                         .foregroundStyle(AppTheme.textSecondary(scheme))
                     Button {
                         Haptics.medium()
-                        if let url = AppUpdateService.altStoreInstallURL(
+                        if let url = AppUpdateService.installURL(
                             for: update.downloadURL,
-                            mirrorPrefix: config.updateMirrorPrefix.wrappedValue
+                            mirrorPrefix: config.updateMirrorPrefix.wrappedValue,
+                            store: activeStore
                         ) {
                             openURL(url)
                         }
                     } label: {
-                        Text("一键跳转 AltStore 无线更新")
+                        Text("一键跳转 \(activeStore.rawValue) 无线更新")
                             .font(.caption.weight(.bold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
@@ -499,22 +677,48 @@ public struct EvolutionSyncView: View {
                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AppTheme.emeraldSoft))
             }
 
-            Button {
-                Haptics.light()
-                if let srcURL = AppUpdateService.altStoreSourceURL(mirrorPrefix: config.updateMirrorPrefix.wrappedValue) {
-                    openURL(srcURL)
+            HStack(spacing: 8) {
+                Button {
+                    Haptics.light()
+                    if let srcURL = AppUpdateService.sourceURL(
+                        mirrorPrefix: config.updateMirrorPrefix.wrappedValue,
+                        store: activeStore
+                    ) {
+                        openURL(srcURL)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.app")
+                        Text("订阅 \(activeStore.rawValue) 更新源")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(Capsule().fill(AppTheme.cardElevated(scheme)))
+                    .foregroundStyle(AppTheme.textPrimary(scheme))
                 }
-            } label: {
-                HStack {
-                    Image(systemName: "arrow.down.app")
-                    Text("订阅 AltStore 专属更新源（仅需点一次）")
+
+                Button {
+                    Haptics.light()
+                    if let homeURL = AppUpdateService.openStoreHomeURL(store: activeStore) {
+                        openURL(homeURL)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.clockwise.circle")
+                        Text("打开续签")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Capsule().fill(AppTheme.emeraldSoft))
+                    .foregroundStyle(AppTheme.emerald)
                 }
-                .font(.caption.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 9)
-                .background(Capsule().fill(AppTheme.cardElevated(scheme)))
-                .foregroundStyle(AppTheme.textPrimary(scheme))
             }
+
+            Text("SideStore 用户开启本地环回 VPN（LocalDevVPN / StosVPN）后点「打开续签 → Refresh All」，即可脱离电脑在手机独立续签 7 天。")
+                .font(.system(size: 10))
+                .foregroundStyle(AppTheme.textSecondary(scheme))
 
             TextField("可选下载加速前缀 (https://... ，无代理时可填)", text: config.updateMirrorPrefix)
                 .textFieldStyle(.roundedBorder)

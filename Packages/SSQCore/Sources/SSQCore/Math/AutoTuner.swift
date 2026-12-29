@@ -94,7 +94,7 @@ public struct AutoTunerState: Codable, Sendable, Equatable {
     public var history: [TunerStepRecord]
 
     public static let uniformWeightsMap: [String: Double] = Dictionary(
-        uniqueKeysWithValues: RecommendationStyle.allCases.map { ($0.rawValue, 0.25) }
+        uniqueKeysWithValues: RecommendationStyle.legacyStyles.map { ($0.rawValue, 0.25) }
     )
 
     public init(
@@ -129,16 +129,16 @@ public struct AutoTunerState: Codable, Sendable, Equatable {
         self.cooldownLeft = cooldownLeft
         self.processedIssues = processedIssues
 
-        let defaultUp = Dictionary(uniqueKeysWithValues: RecommendationStyle.allCases.map {
+        let defaultUp = Dictionary(uniqueKeysWithValues: RecommendationStyle.legacyStyles.map {
             ($0.rawValue, EProcessState(m0: 0.5, priorVar: AutoTuner.priorVarU, method: .agrapa, direction: 1.0))
         })
-        let defaultDn = Dictionary(uniqueKeysWithValues: RecommendationStyle.allCases.map {
+        let defaultDn = Dictionary(uniqueKeysWithValues: RecommendationStyle.legacyStyles.map {
             ($0.rawValue, EProcessState(m0: 0.5, priorVar: AutoTuner.priorVarU, method: .agrapa, direction: -1.0))
         })
-        let defaultCS = Dictionary(uniqueKeysWithValues: RecommendationStyle.allCases.map {
+        let defaultCS = Dictionary(uniqueKeysWithValues: RecommendationStyle.legacyStyles.map {
             ($0.rawValue, PrPlEBState(alpha: 0.05, c: 0.5))
         })
-        let defaultZero = Dictionary(uniqueKeysWithValues: RecommendationStyle.allCases.map { ($0.rawValue, 0.0) })
+        let defaultZero = Dictionary(uniqueKeysWithValues: RecommendationStyle.legacyStyles.map { ($0.rawValue, 0.0) })
 
         self.eUp = eUp ?? defaultUp
         self.eDown = eDown ?? defaultDn
@@ -237,7 +237,7 @@ public enum AutoTuner {
 
         var state = initialState
         var actions: [AutoTunerAction] = []
-        let styles = RecommendationStyle.allCases
+        let styles = RecommendationStyle.legacyStyles
 
         for snap in pending {
             guard let draw = drawMap[snap.targetIssue] else { continue }

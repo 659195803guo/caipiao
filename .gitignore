@@ -2,10 +2,13 @@
 **/.DS_Store
 .build/
 Packages/SSQCore/.build/
+**/.swiftpm/
 build/
 Payload/
 *.ipa
 *.xcodeproj/
+SSQApp/.xcode-emergency.generated.yml
+SSQApp/App/Info.plist
 __pycache__/
 *.pyc
 vault_backups/

@@ -654,9 +654,67 @@ func runNullSimulation(issues: Int, trajectories: Int = 200) throws {
     }
 }
 
+func runOptimalCLI(seedPath: String) throws {
+    let seedData = try Data(contentsOf: URL(fileURLWithPath: seedPath))
+    let draws = HistoryParser.parseJSON(HistoryParser.decodeData(seedData))
+    let state = WalkForwardBacktest.buildLatestCausalState(from: draws)
+    let latest = draws.sorted { $0.issue > $1.issue }.first
+    let nextIssue = latest.flatMap { Int($0.issue).map { String($0 + 1) } } ?? "下期"
+    let special = latest?.isSpecialProvisionActive ?? false
+    let poolYuan = latest?.poolAmount ?? 1_200_000_000.0
+
+    let res = GlobalOptimalSolver.solveExact(
+        state: state,
+        policy: .initial,
+        poolYuan: poolYuan,
+        isSpecialProvisionActive: special
+    )
+    print("\n=== SSQQuant V2 全空间 17,721,088 精确全局最优解（第 \(nextIssue) 期）===")
+    print("推荐组合: \(res.ticket.formattedString)")
+    print(String(format: "综合目标: %.4f (领先次优 +%.4f) | 剪枝 %d 组 | 联合精评 %d 对 | 耗时 %.1f ms",
+                 res.totalObjective, res.runnerUpMargin, res.prunedRedTuples, res.exactEvaluatedPairs, res.elapsedMs))
+    print(String(format: "三柱 Z 分: 概率 %+.3f | 典型集+马氏 %+.3f (d_M=%.2f) | 博弈EV %+.3f (¥%.3f/注, %+.1f%%)",
+                 res.zProb, res.zStruct, res.mahalanobisDistance, res.zEV, res.afterTaxEV, res.evEdgeVsRandomPct))
+    print("推演拆解:")
+    for pt in res.reasoningPoints {
+        print("  • \(pt)")
+    }
+}
+
+func runShadowArenaCLI(seedPath: String) throws {
+    let seedData = try Data(contentsOf: URL(fileURLWithPath: seedPath))
+    let draws = HistoryParser.parseJSON(HistoryParser.decodeData(seedData))
+    let t0 = CFAbsoluteTimeGetCurrent()
+    let (arena, evolved) = ShadowSimulationArena.runHistoricalWarmStart(
+        draws: draws,
+        initialPolicy: .initial,
+        shadowReplayWindow: 300
+    )
+    let elapsed = CFAbsoluteTimeGetCurrent() - t0
+    print(String(format: "\n=== 后台模拟实验室全量回放 (%d 期历史 + %d 期 8 路影子, 耗时 %.2fs) ===",
+                 arena.warmStartDrawCount, arena.shadowReplayDraws, elapsed))
+    print("演化后版本: \(evolved.versionTag) | 冠军臂: \(arena.activeChampionArm.title)")
+    print("红球 8 专家权重: " + evolved.redWeights.enumerated().map { "\(FactorEngine.redExpertNames[$0.offset])=\(String(format: "%.1f%%", $0.element * 100))" }.joined(separator: ", "))
+    print("蓝球 6 专家权重: " + evolved.blueWeights.enumerated().map { "\(FactorEngine.blueExpertNames[$0.offset])=\(String(format: "%.1f%%", $0.element * 100))" }.joined(separator: ", "))
+    print(String(format: "32 注随机对照基准: 红球 %.3f | W1 球距 %.3f | 蓝命中 %.2f%%",
+                 arena.controlMeanRedHits, arena.controlMeanWasserstein1, arena.controlBlueHitRate * 100))
+    print("8 路影子挑战者排行榜:")
+    for (idx, st) in arena.armStats.enumerated() {
+        print("  #\(idx + 1) \(st.arm.shortTitle) | " + String(format: "红%.3f | 蓝%.1f%% | W1 %.3f | 马氏 %.2f | EV¥%.3f | E↑=%.2f | E↓=%.2f",
+                     st.meanRedHits, st.blueHitRate * 100, st.meanWasserstein1,
+                     st.meanMahalanobis, st.meanAfterTaxEV, st.eValueUp, st.eValueDown))
+    }
+    let mc = ShadowSimulationArena.runMonteCarloCalibration(trajectories: 200, drawsPerTrajectory: 120)
+    print("蒙特卡洛防过拟合校准: \(mc.summary)")
+}
+
 do {
     let args = CommandLine.arguments
-    if let dIdx = args.firstIndex(of: "--deviation-report"), dIdx + 2 < args.count {
+    if let optIdx = args.firstIndex(of: "--optimal"), optIdx + 1 < args.count {
+        try runOptimalCLI(seedPath: args[optIdx + 1])
+    } else if let saIdx = args.firstIndex(of: "--shadow-arena"), saIdx + 1 < args.count {
+        try runShadowArenaCLI(seedPath: args[saIdx + 1])
+    } else if let dIdx = args.firstIndex(of: "--deviation-report"), dIdx + 2 < args.count {
         let vaultPath = args[dIdx + 1]
         let seedPath = args[dIdx + 2]
         let outPath: String?

@@ -11,6 +11,15 @@ public enum TicketOptimizer {
         seed: UInt64? = nil,
         temperatureScale: Double = 1.0
     ) -> [RecommendedTicket] {
+        if style == .unifiedOptimal {
+            let res = GlobalOptimalSolver.solveExact(
+                state: state,
+                policy: policy,
+                isSpecialProvisionActive: isSpecialProvisionActive,
+                temperatureScale: temperatureScale
+            )
+            return [res.ticket]
+        }
         var rng = SeededRNG(seed: seed ?? UInt64.random(in: 1...UInt64.max))
         let lut = MacroLUT.shared
 
@@ -155,7 +164,7 @@ public enum TicketOptimizer {
         temperatureScale: Double = 1.0
     ) -> [RecommendationStyle: [RecommendedTicket]] {
         var result: [RecommendationStyle: [RecommendedTicket]] = [:]
-        for style in RecommendationStyle.allCases {
+        for style in RecommendationStyle.legacyStyles {
             result[style] = generateTickets(
                 state: state,
                 policy: policy,
@@ -340,6 +349,8 @@ public enum TicketOptimizer {
     private static func buildReason(style: RecommendationStyle, eval: CachedEval, blue: UInt8) -> String {
         let m = eval.metrics
         switch style {
+        case .unifiedOptimal:
+            return "全局唯一最优 · 和值 \(m.sum) · AC \(m.ac) · 反拥挤 \(Int(eval.antiCrowdingScore.rounded())) 分"
         case .compositeOptimal:
             return "和值 \(m.sum) · AC \(m.ac) · 三区 \(m.zoneString) · 反拥挤 \(Int(eval.antiCrowdingScore.rounded())) 分"
         case .classicCold:

@@ -193,11 +193,11 @@ public struct UserGuideView: View {
             sectionTitle("五大核心页面与底部 Dock", tag: "按钮全解")
 
             tabDescRow(icon: "arrow.triangle.2.circlepath", color: AppTheme.emerald, name: "右下角绿色圆按钮", desc: "一键国内直连抓最新开奖（500.com → 福彩官网 → 静态镜像三级容灾），同步后自动更新推荐与小组件。")
-            tabDescRow(icon: "sparkles", color: AppTheme.textPrimary(scheme), name: "1. 推荐", desc: "黑卡看最新开奖与 2026 福运奖开关，2×2 卡片看随机性/策略/EV，切换 4 大流派、重新采样、复制或入本。")
+            tabDescRow(icon: "sparkles", color: AppTheme.textPrimary(scheme), name: "1. 推荐（V2 全局最优解）", desc: "黑卡看最新开奖与 2026 福运奖开关；核心卡展示全空间 17,721,088 确定性精确最优唯一 1 注（支持 1–99 倍自定义），含三柱无量纲得分、推演拆解、上期 6 维自我复盘与后台模拟状态。")
             tabDescRow(icon: "chart.bar.xaxis", color: AppTheme.textPrimary(scheme), name: "2. 实验室", desc: "全量随机性审计、红蓝频次柱状图、KM 右删失遗漏生存曲线、528 对共现网络，以及 2026 平分制 EV 滑尺仿真器。")
             tabDescRow(icon: "viewfinder", color: AppTheme.textPrimary(scheme), name: "3. 体检", desc: "点选 6 红 + 1 蓝（或点「随机补齐」），立即测出反大众拥挤分、3500+ 期历史原号撞车检查与 10 项形态诊断。")
             tabDescRow(icon: "ticket", color: AppTheme.textPrimary(scheme), name: "4. 选号本", desc: "立体卡包看累计中奖/投入/净盈亏；右上角「+ 录单」支持 1~99 倍与个税悬崖预警，「研究」看实盘概率归因与偏误体检；票根直接调倍与验奖。")
-            tabDescRow(icon: "waveform.path.ecg", color: AppTheme.textPrimary(scheme), name: "5. 进化", desc: "含「软件无线更新 (AltStore OTA)」、GitHub 私有库 / iCloud 双向云同步、500 期 Walk-Forward 回测、国内抓数源、主题与 21:30 提醒。")
+            tabDescRow(icon: "waveform.path.ecg", color: AppTheme.textPrimary(scheme), name: "5. 进化", desc: "展示 8 红/6 蓝专家在线权重与三柱占比，内置「后台模拟选号实验室」（全量 3,541 期因果回放、8 路影子挑战者排行、蒙特卡洛压测），以及 SideStore/AltStore 无线更新、免费云盘与国内抓数源。")
         }
         .bentoCard()
     }
@@ -221,16 +221,16 @@ public struct UserGuideView: View {
         }
     }
 
-    // MARK: - 4. 四大推荐流派怎么选
+    // MARK: - 4. V2 三柱全局最优解与后台模拟实验室
 
     private var stylesGuideCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("四大推荐流派怎么选", tag: "选号风格")
+            sectionTitle("V2 全局最优解与三柱原理", tag: "核心引擎")
 
-            styleRow("综合最优（日常首选）", badge: "最均衡", color: AppTheme.emerald, detail: "兼顾概率、结构与避堵；当 2026 福运奖开启时自动抬高反拥挤权重（0.80 → 1.10）。")
-            styleRow("高 EV（反大众高 EV）", badge: "避撞号", color: AppTheme.blueBallMid, detail: "狠狠避开生日号、连号、吉利尾数和常见图案，奖池 ≥15 亿想博少人平分时首选。")
-            styleRow("形态均衡", badge: "经典型", color: AppTheme.textPrimary(scheme), detail: "严格锚定全部 110 万+ 组合中密度最高的核心结构区（和值/奇偶/AC值/区间）。")
-            styleRow("极冷回补", badge: "冷号向", color: AppTheme.amber, detail: "侧重长遗漏与低频号；请记住物理摇奖无记忆，长遗漏不会提升下期开出概率。")
+            styleRow("柱 1 · 概率统计集成（8红/6蓝）", badge: "防过拟合", color: AppTheme.blueBallMid, detail: "融合多尺度贝叶斯、经验生存遗漏风险率、全量均值回归、马尔可夫转移、FDR 共现、James-Stein 频谱自相关与尾数模 3；保留 ≥25% 均匀锚点防追噪声。")
+            styleRow("柱 2 · 信息论典型集 + 马氏贴近", badge: "高密形态", color: AppTheme.textPrimary(scheme), detail: "结合全部 110 万+ 组合精确 AEP 密度与 3,541 期历史开奖 11 维岭正则化马氏距离，锁定最贴近历史典型结构的组合。")
+            styleRow("柱 3 · 博弈论反拥挤税后 EV", badge: "少人平分", color: AppTheme.emerald, detail: "避开生日区、吉利尾数、等差/对称图形与历史原号；2026 福运奖开启时自动抬高 EV 权重。")
+            styleRow("后台模拟选号实验室（三层机制）", badge: "加速迭代", color: AppTheme.amber, detail: "1) 全量 3,541 期真实历史严格因果回放预热；2) 每期 8 路影子挑战者 + 32 注配对随机对照同场竞技；3) 蒙特卡洛仅用于校准防过拟合门限，绝不以假随机数污染选球偏好。")
         }
         .bentoCard()
     }
@@ -377,8 +377,8 @@ public struct UserGuideView: View {
 
             ExpandableGuideRow(
                 title: "Q1：桌面小组件搜不到，或显示空白/等待同步？",
-                summary: "先开一次主 App，并用手机 AltStore 保留扩展安装。",
-                detail: "① 初次使用必须先打开一次 SSQQuant 主 App，主程序才会把下期推荐写入共享容器 group.com.personal.ssqquant；② 若长按桌面找不到 SSQQuant 组件，说明上次安装没保留 App Extensions，请在 iPhone 的 AltStore → My Apps → 左上角「+」重新导入 .ipa，弹窗务必选「Keep App Extensions」。"
+                summary: "先开一次主 App，并用 SideStore/AltStore 保留扩展安装。",
+                detail: "① 初次使用必须先打开一次 SSQQuant 主 App，主程序才会把下期推荐写入共享容器 group.com.personal.ssqquant；② 若长按桌面找不到 SSQQuant 组件，说明上次安装没保留 App Extensions（或当前处于 Xcode 应急过渡版），请用 SideStore/AltStore 覆盖安装 .ipa 并务必选「Keep App Extensions」。"
             )
             ExpandableGuideRow(
                 title: "Q2：点绿色同步按钮提示失败怎么办？",
@@ -386,14 +386,14 @@ public struct UserGuideView: View {
                 detail: "国内抓数按 500.com → 福彩官网 → 自定义 https:// 静态镜像三级容灾。遇到官网临时维护，可进「进化」切优先源，或使用「粘贴导入/导出」直接粘入开奖文本/CSV/JSON 合并，全量 3,540+ 期内置数据也可完全离线使用。"
             )
             ExpandableGuideRow(
-                title: "Q3：7 天签名怎么省心自动续签？",
-                summary: "Mac 有线/Wi-Fi 同局域网 + 访达勾选无线同步即可。",
-                detail: "在 Mac 访达选中 iPhone 勾选「连接到 Wi-Fi 时显示此 iPhone」，并让 Mac 菜单栏 AltServer 开机自启。只要 Mac 与 iPhone 在同一路由器下即可无线续签；也可用 iPhone「快捷指令」每 3 天自动执行 AltStore → Refresh All Apps。"
+                title: "Q3：如何脱离电脑在手机上自动续签？",
+                summary: "推荐 SideStore + 本地环回 VPN + 快捷指令自动化。",
+                detail: "主力使用 SideStore（首次配对一次后永远不用开电脑）。在 iPhone 快捷指令设置定时自动化：连接 LocalDevVPN/StosVPN → 等待 2 秒 → SideStore Refresh All Apps → 断开 VPN，在任意 Wi-Fi 即可静默续签；如遇苹果接口临时故障（-20970），可运行仓库 ./scripts/xcode_emergency.sh 用 Xcode 原地保数据过渡。"
             )
             ExpandableGuideRow(
-                title: "Q4：以后覆盖安装新版 .ipa，选号本记录会丢吗？",
-                summary: "不会丢失，所有个人数据保留在手机本地。",
-                detail: "无论在手机 AltStore 点「+」覆盖安装，还是在 Mac 按住 Option (⌥) 点 AltServer → Sideload .ipa... 更新，已收藏的选号本、实买账本、月预算及自进化策略都会完整保留。"
+                title: "Q4：以后覆盖安装新版 .ipa 或切换 Xcode 应急，选号本会丢吗？",
+                summary: "不会丢失，只要使用同一 Apple ID 原地覆盖。",
+                detail: "SideStore、AltStore 与 ./scripts/xcode_emergency.sh 生成的 Bundle ID 均与 com.personal.ssqquant.app.<TEAM_ID> 一致，覆盖安装时选号本、实买账本、快照、月预算与策略均完整保留。"
             )
         }
         .bentoCard()

@@ -165,26 +165,13 @@ enum WidgetDataEngine {
             seed = numericIssue ^ 0x5551_2026
         }
 
-        let tickets = TicketOptimizer.generateTickets(
+        let optimal = GlobalOptimalSolver.solveExact(
             state: state,
             policy: .initial,
-            style: .compositeOptimal,
-            isSpecialProvisionActive: isSpecial,
-            topK: 5,
-            seed: seed
+            poolYuan: latestLocal?.poolAmount ?? 1_200_000_000.0,
+            isSpecialProvisionActive: isSpecial
         )
-
-        // 若手动点击换一注且恰好与上一次相同，从 Top-5 中切下一注备选高分组合
-        let chosen: RecommendedTicket?
-        if forceNetworkAndShuffle,
-           let prev = readSelfSnapshot(),
-           let first = tickets.first,
-           first.reds == prev.recommendedReds && first.blue == prev.recommendedBlue,
-           tickets.count > 1 {
-            chosen = tickets[1]
-        } else {
-            chosen = tickets.first
-        }
+        let chosen: RecommendedTicket? = optimal.ticket
 
         let display = SSQWidgetDisplayData(
             updatedAt: Date(),
@@ -194,7 +181,7 @@ enum WidgetDataEngine {
             recommendedBlue: chosen?.blue ?? fallbackDisplay.recommendedBlue,
             antiCrowdingScore: chosen?.antiCrowdingScore ?? 88.0,
             totalDrawsCount: draws.count,
-            activePolicyVersion: groupSnap?.activePolicyVersion ?? "v1.0"
+            activePolicyVersion: groupSnap?.activePolicyVersion ?? "v2.0"
         )
         saveSelfSnapshot(display)
         return display

@@ -13,7 +13,8 @@
   4. **博弈论「反大众拥挤」EV 模型**：15 对差值香农熵 + 日历/中华尾数/几何对称/历史原号/数论质数偏误惩罚，搭配 2026 新规平分制税后 EV 泊松仿真器。
   5. **月度复盘与自我优化闭环**：严格适当评分规则（Log-Loss / Brier / LLSS / ECE）、休眠专家正则化 Fixed-Share Hedge / dTS 学习器、严格无未来函数 Causal Walk-Forward 回测沙盒、Newey-West Diebold-Mariano 四门限版本升级审计与自动熔断回滚。
 - **`SSQApp`**：专为 iPhone 17 Pro 设计的 **Neo-Fintech Bento + 实体票根** 原生 SwiftUI 应用与 WidgetKit 桌面小组件（支持端侧国内直连 `500.com`/中彩网 + 静态 JSON 镜像兜底 + 选号本自动验奖与理性月预算账本 + 开奖日提醒）。
-- **`.github/workflows/`**：`build-ipa.yml` 云端免费自动打包未签名 `.ipa`（供 AltStore 安装与 7 天无线自动续签）；`sync-data.yml` 定时同步 `data/ssq.json`。
+- **`.github/workflows/`**：`build-ipa.yml` 云端免费自动打包未签名 `.ipa` 并生成带完整权限声明的 `altstore-source.json`（主力支持 **SideStore 手机免电脑续签** 与 AltStore OTA 无线更新）；`sync-data.yml` 定时同步 `data/ssq.json`。
+- **`scripts/xcode_emergency.sh`**：Xcode 免费个人账号一键应急原地保数据过渡脚本（苹果接口异常时原地续签，恢复后切回 SideStore）。
 - **`scripts/fetch_ssq_seed.py`**：零依赖全量历史抓取与 2026 滞回状态初始化脚本（已预置最新 3,540 期至 `SSQApp/Resources/SSQSeedData.json`）。
 
 ---

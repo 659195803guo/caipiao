@@ -1,6 +1,8 @@
 import Foundation
 
 public enum SnapshotGroup: String, Codable, Sendable, Equatable {
+    case optimal
+    case shadowChallenger
     case style
     case randomControl
 }
@@ -9,6 +11,7 @@ public struct SnapshotTicket: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public let group: SnapshotGroup
     public let style: RecommendationStyle?
+    public let shadowArm: ShadowArmID?
     public let rank: Int
     public let reds: [UInt8]
     public let blue: UInt8
@@ -16,10 +19,15 @@ public struct SnapshotTicket: Codable, Sendable, Equatable, Identifiable {
     public let structureScore: Double
     public let modeledPostTaxEV: Double
 
+    private enum CodingKeys: String, CodingKey {
+        case id, group, style, shadowArm, rank, reds, blue, antiCrowdingScore, structureScore, modeledPostTaxEV
+    }
+
     public init(
         id: UUID = UUID(),
         group: SnapshotGroup,
         style: RecommendationStyle? = nil,
+        shadowArm: ShadowArmID? = nil,
         rank: Int,
         reds: [UInt8],
         blue: UInt8,
@@ -30,12 +38,27 @@ public struct SnapshotTicket: Codable, Sendable, Equatable, Identifiable {
         self.id = id
         self.group = group
         self.style = style
+        self.shadowArm = shadowArm
         self.rank = rank
         self.reds = reds.sorted()
         self.blue = blue
         self.antiCrowdingScore = antiCrowdingScore
         self.structureScore = structureScore
         self.modeledPostTaxEV = modeledPostTaxEV
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.group = try c.decode(SnapshotGroup.self, forKey: .group)
+        self.style = try c.decodeIfPresent(RecommendationStyle.self, forKey: .style)
+        self.shadowArm = try c.decodeIfPresent(ShadowArmID.self, forKey: .shadowArm)
+        self.rank = try c.decode(Int.self, forKey: .rank)
+        self.reds = try c.decode([UInt8].self, forKey: .reds).sorted()
+        self.blue = try c.decode(UInt8.self, forKey: .blue)
+        self.antiCrowdingScore = try c.decode(Double.self, forKey: .antiCrowdingScore)
+        self.structureScore = try c.decode(Double.self, forKey: .structureScore)
+        self.modeledPostTaxEV = try c.decode(Double.self, forKey: .modeledPostTaxEV)
     }
 
     public var redMask: UInt64 {
@@ -141,8 +164,16 @@ public struct RecommendationSnapshot: Codable, Sendable, Equatable, Identifiable
         }
     }
 
+    public var optimalTicket: SnapshotTicket? {
+        tickets.first { $0.group == .optimal } ?? tickets.first { $0.group == .style && $0.style == .compositeOptimal } ?? styleTickets.first
+    }
+
+    public var shadowTickets: [SnapshotTicket] {
+        tickets.filter { $0.group == .shadowChallenger }
+    }
+
     public var styleTickets: [SnapshotTicket] {
-        tickets.filter { $0.group == .style }
+        tickets.filter { $0.group == .style || $0.group == .optimal }
     }
 
     public var controlTickets: [SnapshotTicket] {
@@ -167,6 +198,9 @@ public struct RecommendationSnapshot: Codable, Sendable, Equatable, Identifiable
             let s0 = $0.style?.rawValue ?? ""
             let s1 = $1.style?.rawValue ?? ""
             if s0 != s1 { return s0 < s1 }
+            let a0 = $0.shadowArm?.rawValue ?? ""
+            let a1 = $1.shadowArm?.rawValue ?? ""
+            if a0 != a1 { return a0 < a1 }
             return $0.rank < $1.rank
         }
         var canonical = "\(targetIssue)|\(policyVersionTag)|\(tunerVersionTag)|\(isSpecialProvisionActive)|\(randomSeed)|"
@@ -175,7 +209,12 @@ public struct RecommendationSnapshot: Codable, Sendable, Equatable, Identifiable
         canonical += blueProbs.map { String(format: "%.6f", $0) }.joined(separator: ",")
         canonical += "|"
         for t in sortedTickets {
-            canonical += "\(t.group.rawValue):\(t.style?.rawValue ?? "-"):\(t.rank):\(t.formattedString);"
+            // 仅在存在 shadowArm 时附加，确保旧版已冻结快照的 SHA-256 摘要 100% 不变
+            if let arm = t.shadowArm {
+                canonical += "\(t.group.rawValue):\(t.style?.rawValue ?? "-"):\(arm.rawValue):\(t.rank):\(t.formattedString);"
+            } else {
+                canonical += "\(t.group.rawValue):\(t.style?.rawValue ?? "-"):\(t.rank):\(t.formattedString);"
+            }
         }
         return SpecialFunctions.sha256Hex(Data(canonical.utf8))
     }

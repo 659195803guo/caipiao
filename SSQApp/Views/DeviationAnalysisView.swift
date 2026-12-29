@@ -116,7 +116,8 @@ public struct DeviationAnalysisView: View {
 
     private func hitDeviationCard(_ hits: [HitDeviation]) -> some View {
         let priorityOrder: [DeviationCohort] = [
-            .allRecommended, .randomControl, .purchased, .unpicked,
+            .unifiedOptimal, .shadowBest, .purchased, .randomControl,
+            .allRecommended, .unpicked,
             .compositeOptimal, .classicCold, .balancedShape, .antiCrowdingEV
         ]
         let ordered = priorityOrder.compactMap { c in hits.first { $0.cohort == c && $0.settledIssues > 0 } }
@@ -311,9 +312,9 @@ public struct DeviationAnalysisView: View {
             }
 
             if comparisons.isEmpty || comparisons.allSatisfy({ $0.settledIssues == 0 }) {
-                emptyHint("等待开奖结算后自动对比 4 流派 vs 随机对照与实买 vs 未选中聚合均值差。")
+                emptyHint("等待开奖结算后自动对比全局最优解 / 影子挑战者 / 实买 vs 32 注配对随机对照。")
             } else {
-                ForEach(comparisons) { c in
+                ForEach(comparisons.filter { $0.settledIssues > 0 }) { c in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("\(c.cohortA.title) vs \(c.cohortB.title)")

@@ -4,15 +4,18 @@ import SSQCore
 import UIKit
 #endif
 
-/// Tab 1：推荐页（曜石黑总览卡 + 2×2 Bento 摘要 + 胶囊风格筛选 + 撕票缺口票根列表）
+/// Tab 1（V2 重构）：唯一确定性全局最优解 + 三柱无量纲推演 + 逐期自我复盘 + 后台模拟实验室状态
 public struct RecommendView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var scheme
     @Environment(\.openURL) private var openURL
+
     @State private var showUserGuide = false
     @State private var showDeviationAnalysis = false
+    @State private var showMathBreakdown = false
     @State private var purchaseConfirmTicket: RecommendedTicket?
     @State private var draftMultiplier: Int = 1
+
     public var onOpenInspector: () -> Void
 
     public init(onOpenInspector: @escaping () -> Void) {
@@ -27,10 +30,9 @@ public struct RecommendView: View {
                     updateBanner(update)
                 }
                 obsidianHeroCard
-                bentoOverviewGrid
-                autoTunerStatusStrip
-                styleSelectorRow
-                ticketRecommendationList
+                optimalTicketHeroCard
+                latestPostMortemCard
+                shadowArenaStatusStrip
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
@@ -48,14 +50,16 @@ public struct RecommendView: View {
         }
     }
 
+    // MARK: - 顶部标题栏
+
     private var headerBar: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("SSQ QUANT")
+                Text("SSQ QUANT · V2")
                     .font(.caption.weight(.bold))
                     .tracking(1.4)
                     .foregroundStyle(AppTheme.textSecondary(scheme))
-                Text("第 \(appState.nextExpectedIssue) 期定量推荐")
+                Text("第 \(appState.nextExpectedIssue) 期全局最优解")
                     .font(.title2.weight(.bold))
                     .foregroundStyle(AppTheme.textPrimary(scheme))
             }
@@ -94,6 +98,8 @@ public struct RecommendView: View {
         }
     }
 
+    // MARK: - SideStore / AltStore OTA 更新横幅
+
     private func updateBanner(_ update: AppUpdateInfo) -> some View {
         HStack(spacing: 10) {
             Circle()
@@ -111,9 +117,11 @@ public struct RecommendView: View {
             Spacer()
             Button("一键更新") {
                 Haptics.medium()
-                if let url = AppUpdateService.altStoreInstallURL(
+                let activeStore = AppUpdateService.resolvedStore(preferred: appState.config.preferredSideloadStore)
+                if let url = AppUpdateService.installURL(
                     for: update.downloadURL,
-                    mirrorPrefix: appState.config.updateMirrorPrefix
+                    mirrorPrefix: appState.config.updateMirrorPrefix,
+                    store: activeStore
                 ) {
                     openURL(url)
                 }
@@ -143,6 +151,8 @@ public struct RecommendView: View {
                 )
         )
     }
+
+    // MARK: - 最新开奖与 2026 奖池 Hero 卡
 
     private var obsidianHeroCard: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -200,230 +210,142 @@ public struct RecommendView: View {
         .bentoCard(hero: true, padding: 18)
     }
 
-    private var bentoOverviewGrid: some View {
-        let audit = appState.auditReport
-        let topTickets = appState.recommendations[appState.selectedStyle] ?? []
-        let bestEV = topTickets.first?.antiCrowdingScore ?? 0
-        let evSim = AntiCrowdingEV.simulateAfterTaxEV(
-            antiCrowdingScore: bestEV,
-            poolAmountYuan: appState.latestDraw?.poolAmount ?? 1_200_000_000,
-            isSpecialProvisionActive: appState.isSpecialProvisionActive
-        )
+    // MARK: - 核心主角卡：全空间 17,721,088 确定性全局唯一最优解
 
-        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-            bentoStatTile(
-                title: "随机性审计",
-                value: audit?.isOverallRandomConsistent == true ? "纯随机吻合" : "含波动信号",
-                detail: String(format: "红 χ² p=%.2f · FDR %d对", audit?.pChi2Red ?? 1.0, audit?.fdrSignificantCount ?? 0),
-                accent: audit?.isOverallRandomConsistent == true ? AppTheme.emerald : AppTheme.amber
-            )
-            bentoStatTile(
-                title: "当前策略版本",
-                value: appState.activePolicy.versionTag,
-                detail: String(format: "均匀锚 %.0f%% · 保底 %.2f", appState.activePolicy.redWeights.first.map { $0 * 100 } ?? 30, appState.activePolicy.antiCrowdingFloor),
-                accent: AppTheme.textPrimary(scheme)
-            )
-            bentoStatTile(
-                title: "反拥挤 EV 溢价",
-                value: String(format: "%+.1f%%", evSim.relativeEdgeVsRandomPct),
-                detail: String(format: "税后均值 ¥%.2f / 2元", evSim.totalAfterTaxEV),
-                accent: AppTheme.emerald
-            )
-            bentoStatTile(
-                title: "统计底座",
-                value: "\(appState.draws.count) 期",
-                detail: "33红/16蓝离线全量",
-                accent: AppTheme.textPrimary(scheme)
-            )
-        }
-    }
+    @ViewBuilder
+    private var optimalTicketHeroCard: some View {
+        if let opt = appState.optimalResult {
+            let ticket = opt.ticket
+            let isBought = appState.isRecommendedTicketPurchased(ticket)
+            let quickMults = [1, 2, 3, 5]
 
-    private func bentoStatTile(title: String, value: String, detail: String, accent: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(AppTheme.textSecondary(scheme))
-            Text(value)
-                .font(.headline.weight(.bold))
-                .monoNumeric()
-                .foregroundStyle(accent)
-                .lineLimit(1)
-            Text(detail)
-                .font(.caption2)
-                .monoNumeric()
-                .foregroundStyle(AppTheme.textSecondary(scheme))
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .bentoCard(padding: 14)
-    }
-
-    private var autoTunerStatusStrip: some View {
-        let tuner = appState.tunerState
-        let maxE = tuner.eUp.values.map(\.eValue).max() ?? 1.0
-        let semantic: String
-        if maxE >= 80 && tuner.regimeState == .activeWeighted {
-            semantic = "e-BH 已放行加权（受熔断监控）"
-        } else if maxE >= 20 {
-            semantic = String(format: "单项提示 E↑=%.1f（未过 e-BH 门控）", maxE)
-        } else if maxE >= 5 {
-            semantic = String(format: "轻微波动 E↑=%.1f（维持均匀）", maxE)
-        } else {
-            semantic = "当前 ≈ 纯随机 · 首推按反拥挤 EV 排序"
-        }
-
-        return Button {
-            Haptics.light()
-            showDeviationAnalysis = true
-        } label: {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(tuner.regimeState == .activeWeighted ? AppTheme.emerald : AppTheme.blueBallMid)
-                    .frame(width: 8, height: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(tuner.regimeState.rawValue) (\(tuner.versionTag)) · 已结算 \(tuner.settledIssuesCount) 期")
-                        .font(.caption.weight(.bold))
-                        .monoNumeric()
-                        .foregroundStyle(AppTheme.textPrimary(scheme))
-                    Text(semantic)
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.textSecondary(scheme))
-                        .lineLimit(1)
-                }
-                Spacer()
-                Text("偏差审计")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(AppTheme.emerald)
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(AppTheme.textSecondary(scheme))
-            }
-            .bentoCard(padding: 13)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var styleSelectorRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("推荐流派")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(AppTheme.textPrimary(scheme))
-                Spacer()
-                Button {
-                    Haptics.medium()
-                    appState.regenerateStyle(appState.selectedStyle)
-                } label: {
-                    Label("重新采样", systemImage: "dice")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.textSecondary(scheme))
-                }
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(RecommendationStyle.allCases) { style in
-                        let selected = appState.selectedStyle == style
-                        Button {
-                            Haptics.selection()
-                            appState.selectedStyle = style
-                        } label: {
-                            Text(style.shortTitle)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(selected ? AppTheme.primaryCTAForeground(scheme) : AppTheme.textSecondary(scheme))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
-                                .background(
-                                    Capsule()
-                                        .fill(selected ? AppTheme.primaryCTA(scheme) : AppTheme.card(scheme))
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(AppTheme.border(scheme), lineWidth: selected ? 0 : 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            Text(appState.selectedStyle.subtitle)
-                .font(.caption2)
-                .foregroundStyle(AppTheme.textSecondary(scheme))
-        }
-    }
-
-    private var ticketRecommendationList: some View {
-        let tickets = appState.recommendations[appState.selectedStyle] ?? []
-        return VStack(spacing: 12) {
-            if appState.selectedStyle == .classicCold {
-                HStack(spacing: 8) {
-                    Image(systemName: "info.circle.fill")
-                        .foregroundStyle(AppTheme.amber)
-                    Text("无记忆性提示：历史长遗漏不代表下期必然回补，单注头奖概率恒为 1/17,721,088。")
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.textSecondary(scheme))
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .bentoCard(padding: 12)
-            }
-
-            ForEach(Array(tickets.enumerated()), id: \.element.id) { idx, ticket in
-                let isTopPick = appState.topPickTicket?.reds == ticket.reds && appState.topPickTicket?.blue == ticket.blue
-                let isBought = appState.isRecommendedTicketPurchased(ticket)
-
-                PerforatedTicketContainer(notchYFraction: 0.60) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 6) {
-                            Text("方案 #\(idx + 1) · \(ticket.style.shortTitle)")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(AppTheme.textPrimary(scheme))
-                            if isTopPick {
-                                Text(appState.tunerState.regimeState == .activeWeighted ? "本期首推 · 加权" : "本期首推 · 反拥挤 EV")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(AppTheme.blueBallMid.opacity(0.16)))
-                                    .foregroundStyle(AppTheme.blueBallMid)
-                            }
-                            Spacer()
-                            Text(String(format: "反拥挤 %.0f 分", ticket.antiCrowdingScore))
-                                .font(.caption2.weight(.bold))
-                                .monoNumeric()
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(AppTheme.emeraldSoft))
-                                .foregroundStyle(AppTheme.emerald)
-                        }
-
-                        HStack(spacing: 6) {
-                            ForEach(ticket.reds, id: \.self) { num in
-                                LotteryBallView(number: num, kind: .red, size: .medium)
-                            }
-                            Spacer(minLength: 2)
-                            LotteryBallView(number: ticket.blue, kind: .blue, size: .medium)
-                        }
-
-                        Text(ticket.summaryReason)
-                            .font(.caption2)
-                            .monoNumeric()
-                            .foregroundStyle(AppTheme.textSecondary(scheme))
-                    }
-                } bottomContent: {
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("结构 \(String(format: "%.2f", ticket.structureScore))")
-                                .font(.caption2.weight(.medium))
-                                .monoNumeric()
-                                .foregroundStyle(AppTheme.textSecondary(scheme))
-                            Text("AC \(ticket.macroMetrics.ac) · 和值 \(ticket.macroMetrics.sum)")
+            PerforatedTicketContainer(notchYFraction: 0.67) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 6) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "crown.fill")
                                 .font(.caption2)
-                                .monoNumeric()
-                                .foregroundStyle(AppTheme.textSecondary(scheme))
+                            Text("全空间 17,721,088 精确最优 #1")
+                                .font(.system(size: 10, weight: .bold))
                         }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(AppTheme.emeraldSoft))
+                        .foregroundStyle(AppTheme.emerald)
 
                         Spacer()
 
+                        Text(String(format: "%.0fms · 确定性", opt.elapsedMs))
+                            .font(.system(size: 10, weight: .semibold))
+                            .monoNumeric()
+                            .foregroundStyle(AppTheme.textSecondary(scheme))
+                    }
+
+                    // 唯一 1 注 6+1 大号球
+                    HStack(spacing: 7) {
+                        ForEach(ticket.reds, id: \.self) { num in
+                            LotteryBallView(number: num, kind: .red, size: .large)
+                        }
+                        Spacer(minLength: 2)
+                        LotteryBallView(number: ticket.blue, kind: .blue, size: .large)
+                    }
+
+                    // 三柱无量纲得分条（概率 / 典型集+马氏 / 博弈论 EV）
+                    HStack(spacing: 8) {
+                        pillarScoreTile(
+                            title: "概率统计柱",
+                            value: String(format: "Z %+.2f", opt.zProb),
+                            weight: String(format: "权 %.0f%%", opt.pillarWeightsUsed.wProb * 100),
+                            accent: AppTheme.blueBallMid
+                        )
+                        pillarScoreTile(
+                            title: "典型集/马氏",
+                            value: String(format: "距 %.2f", opt.mahalanobisDistance),
+                            weight: String(format: "Z %+.2f", opt.zStruct),
+                            accent: AppTheme.textPrimary(scheme)
+                        )
+                        pillarScoreTile(
+                            title: "反拥挤 EV",
+                            value: String(format: "%+.1f%%", opt.evEdgeVsRandomPct),
+                            weight: String(format: "¥%.2f/注", opt.afterTaxEV),
+                            accent: AppTheme.emerald
+                        )
+                    }
+
+                    // 核心形态摘要
+                    HStack {
+                        Text("冠军配置：\(opt.activeArm.title) · 策略 \(appState.activePolicy.versionTag)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(AppTheme.textSecondary(scheme))
+                        Spacer()
+                        Text(String(format: "反拥挤 %.0f 分", ticket.antiCrowdingScore))
+                            .font(.system(size: 10, weight: .bold))
+                            .monoNumeric()
+                            .foregroundStyle(AppTheme.emerald)
+                    }
+
+                    // 可展开数学推演拆解
+                    DisclosureGroup(isExpanded: $showMathBreakdown) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(opt.reasoningPoints, id: \.self) { pt in
+                                Text("• \(pt)")
+                                    .font(.caption2)
+                                    .foregroundStyle(AppTheme.textSecondary(scheme))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Divider().padding(.vertical, 2)
+                            Text(String(
+                                format: "和值 %d · AC %d · 跨度 %d · 奇偶 %@ · 大小 %@ · 三区 %@ · 剪枝 %d 组",
+                                ticket.macroMetrics.sum,
+                                ticket.macroMetrics.ac,
+                                ticket.macroMetrics.span,
+                                ticket.macroMetrics.oddEvenString,
+                                ticket.macroMetrics.bigSmallString,
+                                ticket.macroMetrics.zoneString,
+                                opt.prunedRedTuples
+                            ))
+                            .font(.system(size: 10))
+                            .monoNumeric()
+                            .foregroundStyle(AppTheme.textSecondary(scheme))
+                        }
+                        .padding(.top, 8)
+                    } label: {
+                        Text("查看本期数学推演拆解")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary(scheme))
+                    }
+                    .tint(AppTheme.textSecondary(scheme))
+                }
+            } bottomContent: {
+                VStack(spacing: 10) {
+                    // 内置 1-99 倍快捷调整
+                    HStack(spacing: 6) {
+                        Text("倍数")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(AppTheme.textSecondary(scheme))
+                        ForEach(quickMults, id: \.self) { m in
+                            Button {
+                                Haptics.selection()
+                                draftMultiplier = m
+                            } label: {
+                                Text("\(m)x")
+                                    .font(.caption2.weight(.bold))
+                                    .monoNumeric()
+                                    .foregroundStyle(draftMultiplier == m ? AppTheme.primaryCTAForeground(scheme) : AppTheme.textPrimary(scheme))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(draftMultiplier == m ? AppTheme.primaryCTA(scheme) : AppTheme.cardElevated(scheme)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
+                        Text("¥\(draftMultiplier * 2)")
+                            .font(.caption.weight(.bold))
+                            .monoNumeric()
+                            .foregroundStyle(AppTheme.emerald)
+                    }
+
+                    HStack(spacing: 10) {
                         Button {
                             Haptics.light()
                             #if canImport(UIKit)
@@ -431,33 +353,32 @@ public struct RecommendView: View {
                             #endif
                             appState.showToast("已复制：\(ticket.formattedString)")
                         } label: {
-                            Text("复制")
+                            Text("复制号码")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(AppTheme.textPrimary(scheme))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
                                 .background(Capsule().fill(AppTheme.cardElevated(scheme)))
                         }
                         .buttonStyle(.plain)
 
                         if isBought {
-                            Text("已买")
+                            Text("本期已记实买")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(AppTheme.emerald)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
                                 .background(Capsule().fill(AppTheme.emeraldSoft))
                         } else {
                             Button {
                                 Haptics.medium()
-                                draftMultiplier = 1
                                 purchaseConfirmTicket = ticket
                             } label: {
-                                Text("我买了这注")
-                                    .font(.caption.weight(.semibold))
+                                Text("我买了这注 (\(draftMultiplier)倍)")
+                                    .font(.caption.weight(.bold))
                                     .foregroundStyle(AppTheme.primaryCTAForeground(scheme))
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 8)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
                                     .background(Capsule().fill(AppTheme.primaryCTA(scheme)))
                             }
                             .buttonStyle(.plain)
@@ -465,12 +386,157 @@ public struct RecommendView: View {
                     }
                 }
             }
+        } else {
+            VStack(spacing: 10) {
+                ProgressView()
+                Text("正在全空间 17,721,088 组中精确求解本期唯一最优解...")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.textSecondary(scheme))
+            }
+            .frame(maxWidth: .infinity)
+            .bentoCard(padding: 28)
         }
     }
 
+    private func pillarScoreTile(title: String, value: String, weight: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(AppTheme.textSecondary(scheme))
+                .lineLimit(1)
+            Text(value)
+                .font(.caption.weight(.bold))
+                .monoNumeric()
+                .foregroundStyle(accent)
+                .lineLimit(1)
+            Text(weight)
+                .font(.system(size: 9))
+                .monoNumeric()
+                .foregroundStyle(AppTheme.textSecondary(scheme))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(9)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AppTheme.cardElevated(scheme)))
+    }
+
+    // MARK: - 上期自我剖析与参数进化条
+
+    private var latestPostMortemCard: some View {
+        Button {
+            Haptics.light()
+            showDeviationAnalysis = true
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("上期自我复盘与在线迭代")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                    Spacer()
+                    Text("五维偏差审计")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(AppTheme.emerald)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                }
+
+                if let pm = appState.shadowArena.recentPostMortems.first {
+                    HStack(spacing: 8) {
+                        Text("第 \(pm.issue) 期")
+                            .font(.caption2.weight(.bold))
+                            .monoNumeric()
+                            .foregroundStyle(AppTheme.textPrimary(scheme))
+                        Text("命中 \(pm.redHits)+\(pm.blueHit ? 1 : 0)")
+                            .font(.caption2.weight(.bold))
+                            .monoNumeric()
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(pm.netPayoutYuan > 0 ? AppTheme.emeraldSoft : AppTheme.cardElevated(scheme)))
+                            .foregroundStyle(pm.netPayoutYuan > 0 ? AppTheme.emerald : AppTheme.textSecondary(scheme))
+                        Spacer()
+                        Text(String(format: "W1 球距 %.2f · 胜随机 %.0f%%", pm.wasserstein1, pm.wassersteinBeatControlPct))
+                            .font(.system(size: 10))
+                            .monoNumeric()
+                            .foregroundStyle(AppTheme.textSecondary(scheme))
+                    }
+                    Text("贡献最佳：\(pm.topHelpingExpert) · 冠军排名 #\(pm.championRankAmongArms)/8")
+                        .font(.system(size: 10))
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                        .lineLimit(1)
+                    Text(pm.weightAdjustmentNote)
+                        .font(.system(size: 10))
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                        .lineLimit(1)
+                } else {
+                    Text("正在等待全量历史模拟预热或下一期开奖结算...")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .bentoCard(padding: 14)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 后台模拟选号实验室实时状态条
+
+    private var shadowArenaStatusStrip: some View {
+        let arena = appState.shadowArena
+        let audit = appState.auditReport
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if appState.isRunningShadowArena {
+                    ProgressView()
+                        .scaleEffect(0.75)
+                } else {
+                    Circle()
+                        .fill(arena.isWarmStartCompleted ? AppTheme.emerald : AppTheme.amber)
+                        .frame(width: 8, height: 8)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    if appState.isRunningShadowArena {
+                        Text(String(format: "后台全量因果模拟演练中… %.0f%%", appState.shadowArenaProgress * 100))
+                            .font(.caption.weight(.bold))
+                            .monoNumeric()
+                            .foregroundStyle(AppTheme.textPrimary(scheme))
+                    } else {
+                        Text("后台模拟实验室 · 已回放 \(arena.warmStartDrawCount) 期 + 实盘 \(arena.liveSettledDraws) 期")
+                            .font(.caption.weight(.bold))
+                            .monoNumeric()
+                            .foregroundStyle(AppTheme.textPrimary(scheme))
+                    }
+                    Text(String(
+                        format: "8 路影子赛马 · 随机性 %@ (红 χ² p=%.2f)",
+                        audit?.isOverallRandomConsistent == true ? "纯随机吻合" : "含波动",
+                        audit?.pChi2Red ?? 1.0
+                    ))
+                    .font(.system(size: 10))
+                    .monoNumeric()
+                    .foregroundStyle(AppTheme.textSecondary(scheme))
+                }
+                Spacer()
+            }
+
+            if appState.isRunningShadowArena {
+                ProgressView(value: appState.shadowArenaProgress)
+                    .tint(AppTheme.emerald)
+            }
+
+            Text("数学诚实声明：物理摇奖单注头奖概率恒为 1/17,721,088；后台模拟仅使用真实历史因果回放与配对影子赛马，绝不以假随机数污染选球后验。")
+                .font(.system(size: 10))
+                .foregroundStyle(AppTheme.textSecondary(scheme))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .bentoCard(padding: 13)
+    }
+
+    // MARK: - 确认实买 Sheet（含 1-99 倍 + 月预算与 2026 个税悬崖守卫）
+
     private func purchaseConfirmationSheet(for ticket: RecommendedTicket) -> some View {
         let guardEval = appState.evaluatePurchaseGuard(multiplier: draftMultiplier)
-        let quickMults = [1, 2, 3, 5]
+        let quickMults = [1, 2, 3, 5, 10]
         return NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -481,7 +547,7 @@ public struct RecommendView: View {
                         .font(.title3.weight(.bold))
                         .monoNumeric()
                         .foregroundStyle(AppTheme.textPrimary(scheme))
-                    Text("标记实买后将立即冻结本期推荐与随机对照快照（SHA-256 防篡改），开奖后自动纳入五维偏差审计。")
+                    Text("标记实买后将立即冻结本期最优解、8 路影子挑战者与 32 注随机对照快照（SHA-256 防篡改），开奖后自动执行 6 维复盘与偏差审计。")
                         .font(.caption2)
                         .foregroundStyle(AppTheme.textSecondary(scheme))
                 }
@@ -516,7 +582,7 @@ public struct RecommendView: View {
                         }
                     }
 
-                    Stepper("自定义倍数：\(draftMultiplier) 倍", value: $draftMultiplier, in: 1...99)
+                    Stepper("自定义倍数：\(draftMultiplier) 倍（1–99）", value: $draftMultiplier, in: 1...99)
                         .font(.caption.weight(.medium))
                         .monoNumeric()
 

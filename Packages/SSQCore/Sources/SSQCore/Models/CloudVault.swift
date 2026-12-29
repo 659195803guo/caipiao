@@ -8,6 +8,8 @@ public enum EvolutionAction: String, Codable, Sendable, CaseIterable {
     case cloudSync = "云端合并"
     case autoTune = "自动调权"
     case autoRollback = "自动熔断"
+    case selfCritique = "逐期迭代"
+    case shadowPromotion = "影子晋升"
 }
 
 /// 策略升级与实盘归档演进日志（手机 ↔ 云端 ↔ Mac 共用）
@@ -57,6 +59,7 @@ public struct VaultSnapshot: Codable, Sendable, Equatable {
     public let journal: [EvolutionJournalEntry]
     public let snapshots: [RecommendationSnapshot]
     public let tunerState: AutoTunerState
+    public let shadowArena: ShadowArenaState?
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion
@@ -69,10 +72,11 @@ public struct VaultSnapshot: Codable, Sendable, Equatable {
         case journal
         case snapshots
         case tunerState
+        case shadowArena
     }
 
     public init(
-        schemaVersion: Int = 2,
+        schemaVersion: Int = 3,
         updatedAt: Date = Date(),
         deviceName: String = "iPhone",
         tickets: [SavedTicket] = [],
@@ -81,7 +85,8 @@ public struct VaultSnapshot: Codable, Sendable, Equatable {
         budgetConfig: MonthlyBudgetConfig = MonthlyBudgetConfig(),
         journal: [EvolutionJournalEntry] = [],
         snapshots: [RecommendationSnapshot] = [],
-        tunerState: AutoTunerState = .initial
+        tunerState: AutoTunerState = .initial,
+        shadowArena: ShadowArenaState? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.updatedAt = updatedAt
@@ -93,6 +98,7 @@ public struct VaultSnapshot: Codable, Sendable, Equatable {
         self.journal = journal
         self.snapshots = snapshots
         self.tunerState = tunerState
+        self.shadowArena = shadowArena
     }
 
     public init(from decoder: Decoder) throws {
@@ -108,6 +114,7 @@ public struct VaultSnapshot: Codable, Sendable, Equatable {
         self.journal = try c.decodeIfPresent([EvolutionJournalEntry].self, forKey: .journal) ?? []
         self.snapshots = try c.decodeIfPresent([RecommendationSnapshot].self, forKey: .snapshots) ?? []
         self.tunerState = try c.decodeIfPresent(AutoTunerState.self, forKey: .tunerState) ?? .initial
+        self.shadowArena = try c.decodeIfPresent(ShadowArenaState.self, forKey: .shadowArena)
     }
 
     public static func makeEncoder() -> JSONEncoder {
@@ -237,8 +244,27 @@ public enum VaultMerger {
             mergedTuner = localIsNewer ? local.tunerState : remote.tunerState
         }
 
+        // 7. ShadowArenaState 优先取回放+实盘总期数更多的一侧
+        let mergedShadowArena: ShadowArenaState?
+        switch (local.shadowArena, remote.shadowArena) {
+        case (.some(let l), .some(let r)):
+            let lScore = (l.isWarmStartCompleted ? l.warmStartDrawCount : 0) + l.liveSettledDraws
+            let rScore = (r.isWarmStartCompleted ? r.warmStartDrawCount : 0) + r.liveSettledDraws
+            if lScore != rScore {
+                mergedShadowArena = lScore > rScore ? l : r
+            } else {
+                mergedShadowArena = localIsNewer ? l : r
+            }
+        case (.some(let l), .none):
+            mergedShadowArena = l
+        case (.none, .some(let r)):
+            mergedShadowArena = r
+        case (.none, .none):
+            mergedShadowArena = nil
+        }
+
         return VaultSnapshot(
-            schemaVersion: max(2, max(local.schemaVersion, remote.schemaVersion)),
+            schemaVersion: max(3, max(local.schemaVersion, remote.schemaVersion)),
             updatedAt: max(local.updatedAt, remote.updatedAt),
             deviceName: deviceName,
             tickets: mergedTickets,
@@ -247,7 +273,8 @@ public enum VaultMerger {
             budgetConfig: mergedBudget,
             journal: mergedJournal,
             snapshots: mergedSnapshots,
-            tunerState: mergedTuner
+            tunerState: mergedTuner,
+            shadowArena: mergedShadowArena
         )
     }
 }

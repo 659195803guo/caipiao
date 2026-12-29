@@ -1,4 +1,35 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
+
+public enum SideloadStoreKind: String, Sendable, Equatable {
+    case sideStore = "SideStore"
+    case altStore = "AltStore"
+
+    public var scheme: String {
+        switch self {
+        case .sideStore: return "sidestore"
+        case .altStore: return "altstore"
+        }
+    }
+}
+
+public enum SideloadStorePreference: String, Codable, Sendable, CaseIterable, Identifiable {
+    case auto
+    case sideStore
+    case altStore
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .auto: return "自动识别"
+        case .sideStore: return "SideStore"
+        case .altStore: return "AltStore"
+        }
+    }
+}
 
 public struct AppUpdateInfo: Sendable, Equatable {
     public let version: String
@@ -24,7 +55,7 @@ public enum AppUpdateError: Error, LocalizedError, Sendable {
     }
 }
 
-/// 应用内无线 OTA 更新服务（对接 AltStore Classic 自定义源与 `altstore://` 深度跳转协议）
+/// 应用内无线 OTA 更新与免电脑续签服务（同时支持 SideStore `sidestore://` 与 AltStore `altstore://`）
 public actor AppUpdateService {
     public static let defaultSourceURL = "https://github.com/659195803guo/caipiao/releases/download/latest/altstore-source.json"
 
@@ -89,20 +120,59 @@ public actor AppUpdateService {
         throw lastError
     }
 
-    public static func altStoreInstallURL(for downloadURL: String, mirrorPrefix: String = "") -> URL? {
+    @MainActor
+    public static func resolvedStore(preferred: SideloadStorePreference) -> SideloadStoreKind {
+        switch preferred {
+        case .sideStore:
+            return .sideStore
+        case .altStore:
+            return .altStore
+        case .auto:
+            #if canImport(UIKit)
+            if let ssURL = URL(string: "sidestore://"), UIApplication.shared.canOpenURL(ssURL) {
+                return .sideStore
+            }
+            if let asURL = URL(string: "altstore://"), UIApplication.shared.canOpenURL(asURL) {
+                return .altStore
+            }
+            #endif
+            return .sideStore
+        }
+    }
+
+    public static func installURL(
+        for downloadURL: String,
+        mirrorPrefix: String = "",
+        store: SideloadStoreKind
+    ) -> URL? {
         let finalTarget = applyMirror(mirrorPrefix, to: downloadURL)
         var cs = CharacterSet.urlQueryAllowed
         cs.remove(charactersIn: "&=?+")
         guard let encoded = finalTarget.addingPercentEncoding(withAllowedCharacters: cs) else { return nil }
-        return URL(string: "altstore://install?url=\(encoded)")
+        return URL(string: "\(store.scheme)://install?url=\(encoded)")
     }
 
-    public static func altStoreSourceURL(mirrorPrefix: String = "") -> URL? {
+    public static func sourceURL(
+        mirrorPrefix: String = "",
+        store: SideloadStoreKind
+    ) -> URL? {
         let finalSource = applyMirror(mirrorPrefix, to: defaultSourceURL)
         var cs = CharacterSet.urlQueryAllowed
         cs.remove(charactersIn: "&=?+")
         guard let encoded = finalSource.addingPercentEncoding(withAllowedCharacters: cs) else { return nil }
-        return URL(string: "altstore://source?url=\(encoded)")
+        return URL(string: "\(store.scheme)://source?url=\(encoded)")
+    }
+
+    public static func openStoreHomeURL(store: SideloadStoreKind) -> URL? {
+        URL(string: "\(store.scheme)://")
+    }
+
+    public static func altStoreInstallURL(for downloadURL: String, mirrorPrefix: String = "") -> URL? {
+        installURL(for: downloadURL, mirrorPrefix: mirrorPrefix, store: .altStore)
+    }
+
+    public static func altStoreSourceURL(mirrorPrefix: String = "") -> URL? {
+        sourceURL(mirrorPrefix: mirrorPrefix, store: .altStore)
     }
 
     private static func candidateURLStrings(for target: String, mirrorPrefix: String) -> [String] {

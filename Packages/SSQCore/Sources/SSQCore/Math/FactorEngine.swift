@@ -1,6 +1,7 @@
 import Foundation
 
-/// 严格因果增量统计状态机（严禁未来函数泄露）
+/// 严格因果增量统计状态机 V2（严禁未来函数泄露）
+/// 维护：频次/遗漏/多尺度EWMA/经验生存风险表/一阶马尔可夫/FDR-PMI共现图/尾128期频谱窗口/尾数模3/11维马氏协方差
 public struct CausalRunningState: Sendable, Equatable {
     public private(set) var drawCount: Int = 0
     public private(set) var redCounts = [Int](repeating: 0, count: 33)
@@ -8,10 +9,31 @@ public struct CausalRunningState: Sendable, Equatable {
     public private(set) var redOmissions = [Int](repeating: 0, count: 33)
     public private(set) var blueOmissions = [Int](repeating: 0, count: 16)
 
+    // 经验离散生存风险率（遗漏桶：红 0..30，蓝 0..45）
+    public static let redHazardMaxBucket = 30
+    public static let blueHazardMaxBucket = 45
+    public private(set) var redOmissionAtRisk = [Int](repeating: 0, count: 31)
+    public private(set) var redOmissionHits = [Int](repeating: 0, count: 31)
+    public private(set) var blueOmissionAtRisk = [Int](repeating: 0, count: 46)
+    public private(set) var blueOmissionHits = [Int](repeating: 0, count: 46)
+
+    // 双尺度 EWMA：短期 (0.94/0.96) + 中期 (0.985)
     public private(set) var redEWMA: [Double]
+    public private(set) var redEWMAMedium: [Double]
     public private(set) var blueEWMA: [Double]
+    public private(set) var blueEWMAMedium: [Double]
     public let lambdaRed: Double
     public let lambdaBlue: Double
+    public let lambdaMedium: Double = 0.985
+
+    // 尾数 mod 10 与模 3 同余类动量 EWMA
+    public private(set) var redTailEWMA: [Double]
+    public private(set) var redMod3EWMA: [Double]
+
+    // 尾 128 期历史窗口（供滞后 1-6 自相关与 DFT 频谱收缩）
+    public static let spectralWindowSize = 128
+    public private(set) var recentRedMasks: [UInt64] = []
+    public private(set) var recentBlues: [UInt8] = []
 
     // 一阶马尔可夫转移计数（红球重号/斜连，蓝球自转移/斜连）
     public private(set) var redPrevAppear = [Int](repeating: 0, count: 33)
@@ -29,6 +51,9 @@ public struct CausalRunningState: Sendable, Equatable {
     public private(set) var fdrPMIMatrix = [Double](repeating: 0.0, count: 33 * 33)
     public private(set) var fdrSignificantCount: Int = 0
 
+    // 11 维历史开奖结构马氏协方差模型
+    public private(set) var mahalanobis = EmpiricalMahalanobisModel()
+
     public private(set) var prevRedMask: UInt64 = 0
     public private(set) var prevAdjMask: UInt64 = 0
     public private(set) var prevRedsZeroBased: [UInt8] = []
@@ -39,7 +64,13 @@ public struct CausalRunningState: Sendable, Equatable {
         self.lambdaRed = lambdaRed
         self.lambdaBlue = lambdaBlue
         self.redEWMA = [Double](repeating: 6.0 / 33.0, count: 33)
+        self.redEWMAMedium = [Double](repeating: 6.0 / 33.0, count: 33)
         self.blueEWMA = [Double](repeating: 1.0 / 16.0, count: 16)
+        self.blueEWMAMedium = [Double](repeating: 1.0 / 16.0, count: 16)
+        self.redTailEWMA = [Double](repeating: 0.6, count: 10)
+        self.redMod3EWMA = [Double](repeating: 2.0, count: 3)
+        self.recentRedMasks.reserveCapacity(Self.spectralWindowSize)
+        self.recentBlues.reserveCapacity(Self.spectralWindowSize)
     }
 
     public mutating func ingest(_ draw: DrawRecord, refreshFDR: Bool = true) {
@@ -47,11 +78,15 @@ public struct CausalRunningState: Sendable, Equatable {
         let zReds = draw.redsZeroBased
         let zBlue = draw.blueZeroBased
 
-        // 1. 先基于 t-1 状态统计当期一阶马尔可夫转移命中
+        // 1. 先基于 t-1 状态统计当期一阶马尔可夫转移与经验生存风险命中（严格因果）
         if drawCount > 0 {
             for i in 0..<33 {
                 let bit = UInt64(1) << UInt64(i)
                 let hit = (mask & bit) != 0
+                let bucket = min(Self.redHazardMaxBucket, redOmissions[i])
+                redOmissionAtRisk[bucket] += 1
+                if hit { redOmissionHits[bucket] += 1 }
+
                 if (prevRedMask & bit) != 0 {
                     redPrevAppear[i] += 1
                     if hit { redRepHits[i] += 1 }
@@ -61,6 +96,11 @@ public struct CausalRunningState: Sendable, Equatable {
                 }
             }
             let pb = Int(prevBlueZeroBased)
+            for j in 0..<16 {
+                let bucket = min(Self.blueHazardMaxBucket, blueOmissions[j])
+                blueOmissionAtRisk[bucket] += 1
+                if j == Int(zBlue) { blueOmissionHits[bucket] += 1 }
+            }
             bluePrevAppear[pb] += 1
             if zBlue == prevBlueZeroBased {
                 blueRepHits[pb] += 1
@@ -73,9 +113,26 @@ public struct CausalRunningState: Sendable, Equatable {
             }
         }
 
-        // 2. 更新频次、遗漏、EWMA、共现与历史原号集
+        // 2. 更新 11 维经验马氏协方差（使用更新前的 prevRedMask 严格因果计算重号数）
+        let metrics = MacroStructure.extractMetrics(redsOneBased: draw.reds, mask: mask, prevMask: prevRedMask)
+        mahalanobis.ingest(vector: metrics.featureVector())
+
+        // 3. 更新频次、遗漏、双尺度 EWMA、尾数/模3同余、共现与历史原号集
         drawCount += 1
         histExactSet.insert(mask)
+
+        var tailHits = [Double](repeating: 0.0, count: 10)
+        var mod3Hits = [Double](repeating: 0.0, count: 3)
+        for r in draw.reds {
+            tailHits[Int(r % 10)] += 1.0
+            mod3Hits[Int(r % 3)] += 1.0
+        }
+        for t in 0..<10 {
+            redTailEWMA[t] = lambdaRed * redTailEWMA[t] + (1.0 - lambdaRed) * tailHits[t]
+        }
+        for m in 0..<3 {
+            redMod3EWMA[m] = lambdaRed * redMod3EWMA[m] + (1.0 - lambdaRed) * mod3Hits[m]
+        }
 
         for i in 0..<33 {
             let bit = UInt64(1) << UInt64(i)
@@ -84,9 +141,11 @@ public struct CausalRunningState: Sendable, Equatable {
                 redCounts[i] += 1
                 redOmissions[i] = 0
                 redEWMA[i] = lambdaRed * redEWMA[i] + (1.0 - lambdaRed) * 1.0
+                redEWMAMedium[i] = lambdaMedium * redEWMAMedium[i] + (1.0 - lambdaMedium) * 1.0
             } else {
                 redOmissions[i] += 1
                 redEWMA[i] = lambdaRed * redEWMA[i]
+                redEWMAMedium[i] = lambdaMedium * redEWMAMedium[i]
             }
         }
 
@@ -102,10 +161,21 @@ public struct CausalRunningState: Sendable, Equatable {
                 blueCounts[j] += 1
                 blueOmissions[j] = 0
                 blueEWMA[j] = lambdaBlue * blueEWMA[j] + (1.0 - lambdaBlue) * 1.0
+                blueEWMAMedium[j] = lambdaMedium * blueEWMAMedium[j] + (1.0 - lambdaMedium) * 1.0
             } else {
                 blueOmissions[j] += 1
                 blueEWMA[j] = lambdaBlue * blueEWMA[j]
+                blueEWMAMedium[j] = lambdaMedium * blueEWMAMedium[j]
             }
+        }
+
+        recentRedMasks.append(mask)
+        if recentRedMasks.count > Self.spectralWindowSize {
+            recentRedMasks.removeFirst(recentRedMasks.count - Self.spectralWindowSize)
+        }
+        recentBlues.append(zBlue)
+        if recentBlues.count > Self.spectralWindowSize {
+            recentBlues.removeFirst(recentBlues.count - Self.spectralWindowSize)
         }
 
         prevRedMask = mask
@@ -171,14 +241,26 @@ public struct BlueDistributionOutput: Sendable, Equatable {
     public let effectiveWeights: [Double]
 }
 
-/// 模块二：单号多因子标准化与对数线性概率融合引擎
+/// 模块二 V2：8 维红球 + 6 维蓝球多范式数学专家标准化与对数线性概率融合引擎
 public enum FactorEngine {
     public static let redExpertNames = [
-        "均匀锚点", "全量冷偏", "遗漏分位", "EWMA温热", "马尔可夫转移", "FDR共现亲和"
+        "均匀锚点", "多尺度贝叶斯", "生存遗漏风险", "全量均值回归",
+        "马尔可夫转移", "FDR共现亲和", "频谱自相关", "尾数模3同余"
     ]
     public static let blueExpertNames = [
-        "均匀锚点", "全量冷偏", "遗漏分位", "EWMA温热", "全量Dirichlet热偏"
+        "均匀锚点", "多尺度贝叶斯", "生存遗漏风险", "全量均值回归",
+        "马尔可夫转移", "频谱自相关"
     ]
+
+    /// James-Stein 经验贝叶斯收缩：若向量符合高维白噪声（||z||^2 <= K-2），自动收缩归零防过拟合
+    public static func jamesSteinShrink(_ z: [Double]) -> [Double] {
+        let k = z.count
+        guard k >= 4 else { return z }
+        let normSq = z.reduce(0.0) { $0 + $1 * $1 }
+        if normSq <= 1e-12 { return z }
+        let factor = max(0.0, 1.0 - Double(k - 2) / normSq)
+        return z.map { $0 * factor }
+    }
 
     public static func computeRedDistribution(
         state: CausalRunningState,
@@ -191,27 +273,36 @@ public enum FactorEngine {
         let p0 = 6.0 / 33.0
         let sdFreq = max(1e-9, sqrt(T * p0 * (1.0 - p0)))
 
-        // k=0: 显式均匀锚点
+        // k=0: Minimax 显式均匀锚点
         let f0 = [Double](repeating: 0.0, count: 33)
 
-        // k=1: 全量冷号偏离度 (-Z_freq, 截断至 [-3, +3])
-        let f1 = (0..<33).map { i in
+        // k=1: 多尺度 Dirichlet-Multinomial 贝叶斯后验（全量 alpha=330 + 中窗 0.985 + 短窗 0.94）
+        let wMed = 1.0 / (1.0 - state.lambdaMedium)
+        let wShort = 1.0 / (1.0 - state.lambdaRed)
+        let rawMultiBayes: [Double] = (0..<33).map { i in
+            let pLong = (10.0 + Double(state.redCounts[i])) / (330.0 + 6.0 * T)
+            let pMed = (3.0 + state.redEWMAMedium[i] * wMed) / (99.0 + 6.0 * wMed)
+            let pShort = (3.0 + state.redEWMA[i] * wShort) / (99.0 + 6.0 * wShort)
+            return 0.35 * log(max(1e-9, pLong)) + 0.35 * log(max(1e-9, pMed)) + 0.30 * log(max(1e-9, pShort))
+        }
+        let f1 = SpecialFunctions.winsorizedZ(rawMultiBayes)
+
+        // k=2: 经验离散生存遗漏风险率（M0=80，无真实超额风险时平缓收敛常数）
+        let rawHazard: [Double] = (0..<33).map { i in
+            let b = min(CausalRunningState.redHazardMaxBucket, state.redOmissions[i])
+            let hits = Double(state.redOmissionHits[b])
+            let atRisk = Double(state.redOmissionAtRisk[b])
+            return (hits + 80.0 * p0) / (atRisk + 80.0)
+        }
+        let f2 = SpecialFunctions.winsorizedZ(rawHazard)
+
+        // k=3: 全量频率均值回归 (-Z_freq, 截断至 [-3, +3])
+        let f3 = (0..<33).map { i in
             let z = (Double(state.redCounts[i]) - T * p0) / sdFreq
             return max(-3.0, min(3.0, -z))
         }
 
-        // k=2: 遗漏分位信号（几何分布 CDF -> Winsorized Z）
-        let f2 = SpecialFunctions.winsorizedZ(
-            state.redOmissions.map { g in 1.0 - pow(27.0 / 33.0, Double(g + 1)) }
-        )
-
-        // k=3: 短期温热动量 (EWMA lambda=0.94 + Dirichlet alpha0=99)
-        let wEff = 1.0 / (1.0 - state.lambdaRed)
-        let pseudo = state.redEWMA.map { $0 * wEff }
-        let denom = 99.0 + pseudo.reduce(0.0, +)
-        let f3 = SpecialFunctions.winsorizedZ(pseudo.map { (3.0 + $0) / denom })
-
-        // k=4: 经验贝叶斯一阶马尔可夫转移 (M0=500)
+        // k=4: 经验贝叶斯一阶马尔可夫转移（重号 + 斜连 r±1, M0=500）
         let rawMarkov: [Double] = (0..<33).map { i in
             let bit = UInt64(1) << UInt64(i)
             if (state.prevRedMask & bit) != 0 {
@@ -223,7 +314,7 @@ public enum FactorEngine {
         }
         let f4 = SpecialFunctions.winsorizedZ(rawMarkov)
 
-        // k=5: FDR 门控共现亲和度（休眠专家）
+        // k=5: BH-FDR 门控配对 PMI 共现亲和度（休眠专家）
         var rawCooc = [Double](repeating: 0.0, count: 33)
         if state.fdrSignificantCount > 0 {
             for rPrev in state.prevRedsZeroBased {
@@ -236,19 +327,56 @@ public enum FactorEngine {
         let f5 = SpecialFunctions.winsorizedZ(rawCooc)
         let coocActive = state.fdrSignificantCount > 0 && f5.contains { abs($0) > 1e-9 }
 
-        var wVec = weights.count == 6 ? weights : PolicyVersion.initial.redWeights
+        // k=6: 尾 128 期滞后 1-6 自相关 + DFT 相位投影（James-Stein 收缩防白噪声）
+        let nSpec = state.recentRedMasks.count
+        var rawSpectral = [Double](repeating: 0.0, count: 33)
+        if nSpec >= 32 {
+            let maxLag = 6
+            let invVar = 1.0 / max(1e-6, p0 * (1.0 - p0))
+            for i in 0..<33 {
+                let bit = UInt64(1) << UInt64(i)
+                var pred = 0.0
+                for lag in 1...maxLag {
+                    var sumCov = 0.0
+                    let pairs = nSpec - lag
+                    for t in lag..<nSpec {
+                        let yt = (state.recentRedMasks[t] & bit) != 0 ? 1.0 : 0.0
+                        let yl = (state.recentRedMasks[t - lag] & bit) != 0 ? 1.0 : 0.0
+                        sumCov += (yt - p0) * (yl - p0)
+                    }
+                    let rho = (sumCov / Double(pairs)) * invVar
+                    let lastVal = (state.recentRedMasks[nSpec - lag] & bit) != 0 ? (1.0 - p0) : (-p0)
+                    pred += rho * lastVal / Double(lag)
+                }
+                rawSpectral[i] = pred * sqrt(Double(nSpec))
+            }
+        }
+        let f6 = jamesSteinShrink(SpecialFunctions.winsorizedZ(rawSpectral))
+
+        // k=7: 尾数 (mod 10) 与模 3 同余类多尺度后验
+        let tailSum = max(1e-6, state.redTailEWMA.reduce(0.0, +))
+        let mod3Sum = max(1e-6, state.redMod3EWMA.reduce(0.0, +))
+        let rawResidue: [Double] = (0..<33).map { i in
+            let num = i + 1
+            let tailP = state.redTailEWMA[num % 10] / tailSum
+            let mod3P = state.redMod3EWMA[num % 3] / mod3Sum
+            return 0.55 * (tailP - 0.10) + 0.45 * (mod3P - 1.0 / 3.0)
+        }
+        let f7 = SpecialFunctions.winsorizedZ(rawResidue)
+
+        var wVec = PolicyVersion.migrateRedWeights(weights)
         if !coocActive {
             wVec[5] = 0.0
         }
         let wSum = max(1e-12, wVec.reduce(0.0, +))
         wVec = wVec.map { $0 / wSum }
 
-        let effectiveTau = tau * max(1.0, temperatureScale)
-        let factors = [f0, f1, f2, f3, f4, f5]
+        let effectiveTau = tau * max(0.5, temperatureScale)
+        let factors = [f0, f1, f2, f3, f4, f5, f6, f7]
         let probs: [Double]
         if useLinearPool {
             var mixed = [Double](repeating: 0.0, count: 33)
-            for k in 0..<6 where wVec[k] > 0 {
+            for k in 0..<8 where wVec[k] > 0 {
                 let expertDist = SpecialFunctions.stableSoftmax(factors[k], tau: effectiveTau)
                 for i in 0..<33 {
                     mixed[i] += wVec[k] * expertDist[i]
@@ -257,7 +385,7 @@ public enum FactorEngine {
             probs = mixed
         } else {
             var logits = [Double](repeating: 0.0, count: 33)
-            for k in 0..<6 where wVec[k] > 0 {
+            for k in 0..<8 where wVec[k] > 0 {
                 for i in 0..<33 {
                     logits[i] += wVec[k] * factors[k][i]
                 }
@@ -282,39 +410,81 @@ public enum FactorEngine {
         // k=0: 显式均匀锚点
         let f0 = [Double](repeating: 0.0, count: 16)
 
-        // k=1: 全量冷偏
-        let f1 = (0..<16).map { j in
+        // k=1: 多尺度 Dirichlet-Multinomial 贝叶斯后验
+        let wMed = 1.0 / (1.0 - state.lambdaMedium)
+        let wShort = 1.0 / (1.0 - state.lambdaBlue)
+        let rawMultiBayes: [Double] = (0..<16).map { j in
+            let pLong = (10.0 + Double(state.blueCounts[j])) / (160.0 + T)
+            let pMed = (3.0 + state.blueEWMAMedium[j] * wMed) / (48.0 + wMed)
+            let pShort = (3.0 + state.blueEWMA[j] * wShort) / (48.0 + wShort)
+            return 0.40 * log(max(1e-9, pLong)) + 0.35 * log(max(1e-9, pMed)) + 0.25 * log(max(1e-9, pShort))
+        }
+        let f1 = SpecialFunctions.winsorizedZ(rawMultiBayes)
+
+        // k=2: 经验离散生存遗漏风险率 (M0=60)
+        let rawHazard: [Double] = (0..<16).map { j in
+            let b = min(CausalRunningState.blueHazardMaxBucket, state.blueOmissions[j])
+            let hits = Double(state.blueOmissionHits[b])
+            let atRisk = Double(state.blueOmissionAtRisk[b])
+            return (hits + 60.0 * p0) / (atRisk + 60.0)
+        }
+        let f2 = SpecialFunctions.winsorizedZ(rawHazard)
+
+        // k=3: 全量冷偏均值回归
+        let f3 = (0..<16).map { j in
             let z = (Double(state.blueCounts[j]) - T * p0) / sdFreq
             return max(-3.0, min(3.0, -z))
         }
 
-        // k=2: 遗漏分位信号
-        let f2 = SpecialFunctions.winsorizedZ(
-            state.blueOmissions.map { g in 1.0 - pow(15.0 / 16.0, Double(g + 1)) }
-        )
+        // k=4: 一阶马尔可夫转移（启用此前已计数但未消费的 blueRepHits / blueDiagHits, M0=240）
+        let pb = Int(state.prevBlueZeroBased)
+        let rawMarkov: [Double] = (0..<16).map { j in
+            if pb < 16 {
+                if j == pb {
+                    return (Double(state.blueRepHits[j]) + 240.0 * p0) / (Double(state.bluePrevAppear[j]) + 240.0) - p0
+                } else if abs(j - pb) == 1 {
+                    return (Double(state.blueDiagHits[j]) + 240.0 * p0) / (Double(state.bluePrevAdjAppear[j]) + 240.0) - p0
+                }
+            }
+            return 0.0
+        }
+        let f4 = SpecialFunctions.winsorizedZ(rawMarkov)
 
-        // k=3: EWMA (lambda=0.96) + Dirichlet (alpha0=48)
-        let wEff = 1.0 / (1.0 - state.lambdaBlue)
-        let pseudo = state.blueEWMA.map { $0 * wEff }
-        let denom = 48.0 + pseudo.reduce(0.0, +)
-        let f3 = SpecialFunctions.winsorizedZ(pseudo.map { (3.0 + $0) / denom })
+        // k=5: 尾 128 期蓝球自相关 + 奇偶/大小动量（James-Stein 收缩）
+        let nSpec = state.recentBlues.count
+        var rawSpectral = [Double](repeating: 0.0, count: 16)
+        if nSpec >= 32 {
+            let maxLag = 4
+            let invVar = 1.0 / max(1e-6, p0 * (1.0 - p0))
+            for j in 0..<16 {
+                var pred = 0.0
+                for lag in 1...maxLag {
+                    var sumCov = 0.0
+                    let pairs = nSpec - lag
+                    for t in lag..<nSpec {
+                        let yt = (Int(state.recentBlues[t]) == j) ? 1.0 : 0.0
+                        let yl = (Int(state.recentBlues[t - lag]) == j) ? 1.0 : 0.0
+                        sumCov += (yt - p0) * (yl - p0)
+                    }
+                    let rho = (sumCov / Double(pairs)) * invVar
+                    let lastVal = (Int(state.recentBlues[nSpec - lag]) == j) ? (1.0 - p0) : (-p0)
+                    pred += rho * lastVal / Double(lag)
+                }
+                rawSpectral[j] = pred * sqrt(Double(nSpec))
+            }
+        }
+        let f5 = jamesSteinShrink(SpecialFunctions.winsorizedZ(rawSpectral))
 
-        // k=4: 全量历史 Dirichlet 后验热偏因子 (alpha_full = 160)
-        let alphaFull = 160.0
-        let f4 = SpecialFunctions.winsorizedZ(
-            state.blueCounts.map { (alphaFull / 16.0 + Double($0)) / (alphaFull + T) }
-        )
-
-        var wVec = weights.count == 5 ? weights : PolicyVersion.initial.blueWeights
+        var wVec = PolicyVersion.migrateBlueWeights(weights)
         let wSum = max(1e-12, wVec.reduce(0.0, +))
         wVec = wVec.map { $0 / wSum }
 
-        let effectiveTau = tau * max(1.0, temperatureScale)
-        let factors = [f0, f1, f2, f3, f4]
+        let effectiveTau = tau * max(0.5, temperatureScale)
+        let factors = [f0, f1, f2, f3, f4, f5]
         let probs: [Double]
         if useLinearPool {
             var mixed = [Double](repeating: 0.0, count: 16)
-            for k in 0..<5 {
+            for k in 0..<6 where wVec[k] > 0 {
                 let expertDist = SpecialFunctions.stableSoftmax(factors[k], tau: effectiveTau)
                 for j in 0..<16 {
                     mixed[j] += wVec[k] * expertDist[j]
@@ -323,7 +493,7 @@ public enum FactorEngine {
             probs = mixed
         } else {
             var logits = [Double](repeating: 0.0, count: 16)
-            for k in 0..<5 {
+            for k in 0..<6 where wVec[k] > 0 {
                 for j in 0..<16 {
                     logits[j] += wVec[k] * factors[k][j]
                 }
@@ -334,20 +504,20 @@ public enum FactorEngine {
         return BlueDistributionOutput(probs: probs, factors: factors, effectiveWeights: wVec)
     }
 
-    /// 极冷回补风格专用单号分布（仅融合冷偏与遗漏双因子，tau = 8.0）
+    /// 极冷回补风格专用单号分布（仅融合生存遗漏与冷偏双因子，兼容旧调用）
     public static func computeClassicColdDistributions(
         state: CausalRunningState,
         temperatureScale: Double = 1.0
     ) -> (red: [Double], blue: [Double]) {
         let redOut = computeRedDistribution(
             state: state,
-            weights: [0.0, 0.50, 0.50, 0.0, 0.0, 0.0],
+            weights: [0.0, 0.0, 0.50, 0.50, 0.0, 0.0, 0.0, 0.0],
             tau: 8.0,
             temperatureScale: temperatureScale
         )
         let blueOut = computeBlueDistribution(
             state: state,
-            weights: [0.0, 0.50, 0.50, 0.0, 0.0],
+            weights: [0.0, 0.0, 0.50, 0.50, 0.0, 0.0],
             tau: 8.0,
             temperatureScale: temperatureScale
         )

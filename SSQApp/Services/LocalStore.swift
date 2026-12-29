@@ -20,6 +20,7 @@ public final class LocalStore: Sendable {
     private static let journalFileName = "ssq_journal_v2.json"
     private static let snapshotsFileName = "ssq_snapshots_v2.json"
     private static let tunerFileName = "ssq_tuner_v2.json"
+    private static let shadowArenaFileName = "ssq_shadow_arena_v1.json"
     private static let widgetSnapshotName = "widget_snapshot.json"
 
     public struct AppConfig: Codable, Sendable, Equatable {
@@ -35,6 +36,7 @@ public final class LocalStore: Sendable {
         public var cloudFilePath: String
         public var autoCloudSyncEnabled: Bool
         public var updateMirrorPrefix: String
+        public var preferredSideloadStore: SideloadStorePreference
 
         private enum CodingKeys: String, CodingKey {
             case preferredSource
@@ -49,6 +51,7 @@ public final class LocalStore: Sendable {
             case cloudFilePath
             case autoCloudSyncEnabled
             case updateMirrorPrefix
+            case preferredSideloadStore
         }
 
         public init(
@@ -63,7 +66,8 @@ public final class LocalStore: Sendable {
             cloudRepoName: String = "caipiao-vault",
             cloudFilePath: String = "vault/ssq_vault.json",
             autoCloudSyncEnabled: Bool = false,
-            updateMirrorPrefix: String = ""
+            updateMirrorPrefix: String = "",
+            preferredSideloadStore: SideloadStorePreference = .auto
         ) {
             self.preferredSource = preferredSource
             self.mirrorURL = mirrorURL
@@ -77,6 +81,7 @@ public final class LocalStore: Sendable {
             self.cloudFilePath = cloudFilePath
             self.autoCloudSyncEnabled = autoCloudSyncEnabled
             self.updateMirrorPrefix = updateMirrorPrefix
+            self.preferredSideloadStore = preferredSideloadStore
         }
 
         public init(from decoder: Decoder) throws {
@@ -93,6 +98,7 @@ public final class LocalStore: Sendable {
             self.cloudFilePath = try c.decodeIfPresent(String.self, forKey: .cloudFilePath) ?? "vault/ssq_vault.json"
             self.autoCloudSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoCloudSyncEnabled) ?? false
             self.updateMirrorPrefix = try c.decodeIfPresent(String.self, forKey: .updateMirrorPrefix) ?? ""
+            self.preferredSideloadStore = try c.decodeIfPresent(SideloadStorePreference.self, forKey: .preferredSideloadStore) ?? .auto
         }
     }
 
@@ -189,6 +195,14 @@ public final class LocalStore: Sendable {
 
     public func saveTunerState(_ state: AutoTunerState) {
         writeJSON(state, fileName: Self.tunerFileName, to: baseDirectory)
+    }
+
+    public func loadShadowArena() -> ShadowArenaState {
+        readJSON(Self.shadowArenaFileName, from: baseDirectory) ?? .initial
+    }
+
+    public func saveShadowArena(_ state: ShadowArenaState) {
+        writeJSON(state, fileName: Self.shadowArenaFileName, to: baseDirectory)
     }
 
     public func writeWidgetSnapshot(_ snapshot: WidgetSharedSnapshot) {

@@ -72,16 +72,16 @@ public enum WalkForwardBacktest {
             causalState.ingest(asc[t], refreshFDR: t == warmupCount - 1)
         }
 
-        var wAdaptiveRed = currentPolicy.redWeights
-        var wAdaptiveBlue = currentPolicy.blueWeights
-        var dtsRed = DiscountedTSState(count: 6)
-        var dtsBlue = DiscountedTSState(count: 5)
+        var wAdaptiveRed = PolicyVersion.migrateRedWeights(currentPolicy.redWeights)
+        var wAdaptiveBlue = PolicyVersion.migrateBlueWeights(currentPolicy.blueWeights)
+        var dtsRed = DiscountedTSState(count: 8)
+        var dtsBlue = DiscountedTSState(count: 6)
         var rng = SeededRNG(seed: seed)
 
-        let fixedEqualRed = [Double](repeating: 1.0 / 6.0, count: 6)
-        let fixedEqualBlue = [Double](repeating: 1.0 / 5.0, count: 5)
-        let coldOnlyRed = [0.0, 0.50, 0.50, 0.0, 0.0, 0.0]
-        let coldOnlyBlue = [0.0, 0.50, 0.50, 0.0, 0.0]
+        let fixedEqualRed = [Double](repeating: 1.0 / 8.0, count: 8)
+        let fixedEqualBlue = [Double](repeating: 1.0 / 6.0, count: 6)
+        let coldOnlyRed = [0.0, 0.0, 0.50, 0.50, 0.0, 0.0, 0.0, 0.0]
+        let coldOnlyBlue = [0.0, 0.0, 0.50, 0.50, 0.0, 0.0]
 
         // 累积样本外指标序列（用于 DM 与总体统计）
         struct Accumulator {
@@ -101,10 +101,10 @@ public enum WalkForwardBacktest {
         var uniformBlueLLs: [Double] = []
 
         // 月度批次累计（严格使用单专家损失更新 Hedge）
-        var batchRedExcess = [Double](repeating: 0.0, count: 6)
-        var batchRedActive = [Int](repeating: 0, count: 6)
-        var batchBlueExcess = [Double](repeating: 0.0, count: 5)
-        var batchBlueActive = [Int](repeating: 0, count: 5)
+        var batchRedExcess = [Double](repeating: 0.0, count: 8)
+        var batchRedActive = [Int](repeating: 0, count: 8)
+        var batchBlueExcess = [Double](repeating: 0.0, count: 6)
+        var batchBlueActive = [Int](repeating: 0, count: 6)
 
         var monthRedCEs: [Double] = []
         var monthBlueLLs: [Double] = []
@@ -155,14 +155,14 @@ public enum WalkForwardBacktest {
             monthSumErr.append(accAdaptive.sumErrors.last ?? 0.0)
 
             // 累加各独立专家当期超额 Log-Loss（休眠专家 k=5 若未激活则豁免）
-            for k in 0..<6 {
+            for k in 0..<8 {
                 if k == 5 && !outAdaptR.coocActive { continue }
                 let expertProbs = SpecialFunctions.stableSoftmax(outAdaptR.factors[k], tau: 15.0)
                 let loss = SelfOptimizer.redSetCrossEntropy(probs: expertProbs, actualRedsOneBased: draw.reds)
                 batchRedExcess[k] += (loss - SelfOptimizer.uniformRedSetCE)
                 batchRedActive[k] += 1
             }
-            for k in 0..<5 {
+            for k in 0..<6 {
                 let expertProbs = SpecialFunctions.stableSoftmax(outAdaptB.factors[k], tau: 10.0)
                 let loss = SelfOptimizer.blueLogLoss(probs: expertProbs, actualBlueOneBased: draw.blue)
                 batchBlueExcess[k] += (loss - SelfOptimizer.uniformBlueLogLoss)
@@ -230,10 +230,10 @@ public enum WalkForwardBacktest {
                     )
                 )
 
-                batchRedExcess = [Double](repeating: 0.0, count: 6)
-                batchRedActive = [Int](repeating: 0, count: 6)
-                batchBlueExcess = [Double](repeating: 0.0, count: 5)
-                batchBlueActive = [Int](repeating: 0, count: 5)
+                batchRedExcess = [Double](repeating: 0.0, count: 8)
+                batchRedActive = [Int](repeating: 0, count: 8)
+                batchBlueExcess = [Double](repeating: 0.0, count: 6)
+                batchBlueActive = [Int](repeating: 0, count: 6)
                 monthRedCEs.removeAll(keepingCapacity: true)
                 monthBlueLLs.removeAll(keepingCapacity: true)
                 monthTop10.removeAll(keepingCapacity: true)
@@ -324,8 +324,8 @@ public enum WalkForwardBacktest {
                     dmRedT: 0.0,
                     dmBlueT: 0.0
                 ),
-                finalRedWeights: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                finalBlueWeights: [1.0, 0.0, 0.0, 0.0, 0.0]
+                finalRedWeights: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                finalBlueWeights: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
             ),
             StrategyBacktestSummary(
                 strategyName: "固定等权融合",

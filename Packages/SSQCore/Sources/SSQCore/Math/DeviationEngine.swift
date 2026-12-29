@@ -1,6 +1,8 @@
 import Foundation
 
 public enum DeviationCohort: String, Codable, Sendable, Hashable, CaseIterable, Identifiable {
+    case unifiedOptimal = "unifiedOptimal"
+    case shadowBest = "shadowBest"
     case compositeOptimal = "compositeOptimal"
     case classicCold = "classicCold"
     case balancedShape = "balancedShape"
@@ -14,14 +16,16 @@ public enum DeviationCohort: String, Codable, Sendable, Hashable, CaseIterable, 
 
     public var title: String {
         switch self {
-        case .compositeOptimal: return "综合最优"
-        case .classicCold: return "极冷回补"
-        case .balancedShape: return "形态均衡"
-        case .antiCrowdingEV: return "高 EV"
-        case .allRecommended: return "全部推荐(20注)"
+        case .unifiedOptimal: return "全局最优解"
+        case .shadowBest: return "影子挑战者"
+        case .compositeOptimal: return "综合最优(旧)"
+        case .classicCold: return "极冷回补(旧)"
+        case .balancedShape: return "形态均衡(旧)"
+        case .antiCrowdingEV: return "高 EV(旧)"
+        case .allRecommended: return "全部推荐"
         case .purchased: return "实买注单"
         case .unpicked: return "未选中推荐"
-        case .randomControl: return "机选对照(20注)"
+        case .randomControl: return "机选对照"
         }
     }
 }
@@ -221,6 +225,13 @@ public enum DeviationEngine {
         func extractCohortTickets(cohort: DeviationCohort, snap: RecommendationSnapshot) -> [SettledArmTicket] {
             let pSet = Set(snap.purchasedTicketIDs)
             switch cohort {
+            case .unifiedOptimal:
+                guard let opt = snap.optimalTicket else { return [] }
+                return [SettledArmTicket(reds: opt.reds, redMask: opt.redMask, blue: opt.blue, multiplier: 1, antiCrowdingScore: opt.antiCrowdingScore, modeledEV: opt.modeledPostTaxEV, snapshotTicket: opt)]
+            case .shadowBest:
+                return snap.shadowTickets.map {
+                    SettledArmTicket(reds: $0.reds, redMask: $0.redMask, blue: $0.blue, multiplier: 1, antiCrowdingScore: $0.antiCrowdingScore, modeledEV: $0.modeledPostTaxEV, snapshotTicket: $0)
+                }
             case .compositeOptimal:
                 return snap.styleTickets.filter { $0.style == .compositeOptimal }.map {
                     SettledArmTicket(reds: $0.reds, redMask: $0.redMask, blue: $0.blue, multiplier: 1, antiCrowdingScore: $0.antiCrowdingScore, modeledEV: $0.modeledPostTaxEV, snapshotTicket: $0)
@@ -1013,6 +1024,8 @@ public enum DeviationEngine {
         extractTickets: (DeviationCohort, RecommendationSnapshot) -> [SettledArmTicket]
     ) -> [CohortComparison] {
         let stylePairs: [(DeviationCohort, DeviationCohort, RecommendationStyle?)] = [
+            (.unifiedOptimal, .randomControl, nil),
+            (.shadowBest, .randomControl, nil),
             (.compositeOptimal, .randomControl, .compositeOptimal),
             (.classicCold, .randomControl, .classicCold),
             (.balancedShape, .randomControl, .balancedShape),

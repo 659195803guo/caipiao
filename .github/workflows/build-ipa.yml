@@ -123,7 +123,7 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/SSQQuant.app Payload/
           zip -r -y SSQQuant.ipa Payload
 
-      - name: Generate AltStore OTA source JSON
+      - name: Generate SideStore / AltStore OTA source JSON
         run: |
           python3 - <<'PY'
           import json
@@ -154,11 +154,26 @@ jobs:
                       "name": "SSQQuant",
                       "bundleIdentifier": "com.personal.ssqquant.app",
                       "developerName": "659195803guo",
-                      "subtitle": "双色球定量研究与自进化选号",
-                      "localizedDescription": "面向 iPhone 17 Pro 的双色球定量研究、2026 福运奖规则验奖、反拥挤 EV 与免费云同步。",
+                      "subtitle": "双色球定量研究与自进化选号（支持 SideStore / AltStore）",
+                      "localizedDescription": "面向 iPhone 17 Pro 的双色球定量研究、五维偏差与闭环审计、本地 Vision OCR 识票、2026 福运奖规则验奖及免费云同步；支持 SideStore 手机免电脑续签与 AltStore OTA 无线更新。",
                       "iconURL": f"https://raw.githubusercontent.com/{repo}/main/SSQApp/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
                       "tintColor": "#10B981",
                       "category": "utilities",
+                      "appPermissions": {
+                          "entitlements": [
+                              {"name": "com.apple.security.application-groups"}
+                          ],
+                          "privacy": [
+                              {
+                                  "name": "Camera",
+                                  "usageDescription": "用于拍摄双色球纸质彩票并在本地离线识别号码入账"
+                              },
+                              {
+                                  "name": "PhotoLibrary",
+                                  "usageDescription": "用于从相册选取彩票照片并在本地离线识别号码入账"
+                              }
+                          ]
+                      },
                       "versions": [
                           {
                               "version": version,

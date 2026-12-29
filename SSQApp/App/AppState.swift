@@ -14,8 +14,8 @@ public final class AppState {
     public var draws: [DrawRecord] = [] // 按期号降序
     public var auditReport: AuditReport?
     public var causalState: CausalRunningState = CausalRunningState()
-    public var recommendations: [RecommendationStyle: [RecommendedTicket]] = [:]
-    public var selectedStyle: RecommendationStyle = .compositeOptimal
+    public var optimalResult: GlobalOptimalResult?
+    public var shadowPicks: [ShadowArmID: RecommendedTicket] = [:]
 
     public var savedTickets: [SavedTicket] = []
     public var policies: [PolicyVersion] = [.initial]
@@ -23,6 +23,10 @@ public final class AppState {
     public var journal: [EvolutionJournalEntry] = []
     public var snapshots: [RecommendationSnapshot] = []
     public var tunerState: AutoTunerState = .initial
+    public var shadowArena: ShadowArenaState = .initial
+    public var isRunningShadowArena: Bool = false
+    public var shadowArenaProgress: Double = 0.0
+    public var isRunningMonteCarlo: Bool = false
     public var deviationReport: DeviationReport?
     public var topPickTicket: RecommendedTicket?
     public var backtestReport: WalkForwardReport?
@@ -99,16 +103,22 @@ public final class AppState {
         self.journal = store.loadJournal()
         self.snapshots = store.loadSnapshots()
         self.tunerState = store.loadTunerState()
+        self.shadowArena = store.loadShadowArena()
         self.draws = store.loadDrawsWithSeedFallback()
         recomputeDeviationReport()
         recomputeAllEngines()
+        // 若尚未完成全量历史因果预热（或有新历史待补跑），低优先级无感后台启动
+        if !shadowArena.isWarmStartCompleted || shadowArena.warmStartDrawCount < draws.count - 5 {
+            runDeepShadowSimulation(silent: true)
+        }
     }
 
     public func recomputeAllEngines() {
         let currentDraws = draws
         let policy = activePolicy
         let special = isSpecialProvisionActive
-        let tempScale = tunerState.temperatureScale
+        let tempScale = max(policy.temperatureScale, tunerState.temperatureScale)
+        let poolYuan = latestDraw?.poolAmount ?? 1_200_000_000.0
 
         Task.detached(priority: .userInitiated) { [weak self] in
             let audit = RandomnessAudit.analyze(draws: currentDraws)
@@ -123,78 +133,114 @@ public final class AppState {
                 weights: policy.blueWeights,
                 temperatureScale: tempScale
             )
-            let recs = TicketOptimizer.generateAllStyles(
+            let optimal = GlobalOptimalSolver.solveExact(
                 state: state,
                 policy: policy,
+                poolYuan: poolYuan,
                 isSpecialProvisionActive: special,
-                topK: 5,
-                temperatureScale: tempScale
+                temperatureScale: tempScale * policy.activeShadowArm.temperatureMultiplier
+            )
+            let shadows = GlobalOptimalSolver.solveAllShadowArms(
+                state: state,
+                policy: policy,
+                poolYuan: poolYuan,
+                isSpecialProvisionActive: special
             )
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.auditReport = audit
                 self.causalState = state
-                self.recommendations = recs
+                self.optimalResult = optimal
+                self.shadowPicks = shadows
+                self.topPickTicket = optimal.ticket
                 self.autoVerifySavedTickets()
                 self.upsertCurrentSnapshot(
                     targetIssue: self.nextExpectedIssue,
-                    recs: recs,
+                    optimal: optimal,
+                    shadows: shadows,
                     redProbs: redDist.probs,
                     blueProbs: blueDist.probs
                 )
                 self.settleSnapshotsAndRunAutoTuner()
-                self.topPickTicket = AutoTuner.selectTopPick(
-                    from: recs,
-                    tunerState: self.tunerState,
-                    poolYuan: self.latestDraw?.poolAmount ?? 1_200_000_000.0,
-                    isSpecialProvisionActive: special
-                )
                 self.recomputeDeviationReport()
                 self.syncWidgetSnapshot()
             }
         }
     }
 
-    public func regenerateStyle(_ style: RecommendationStyle) {
-        let state = causalState
-        let policy = activePolicy
-        let special = isSpecialProvisionActive
-        let tempScale = tunerState.temperatureScale
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let redDist = FactorEngine.computeRedDistribution(
-                state: state,
-                weights: policy.redWeights,
-                temperatureScale: tempScale
-            )
-            let blueDist = FactorEngine.computeBlueDistribution(
-                state: state,
-                weights: policy.blueWeights,
-                temperatureScale: tempScale
-            )
-            let tickets = TicketOptimizer.generateTickets(
-                state: state,
-                policy: policy,
-                style: style,
-                isSpecialProvisionActive: special,
-                topK: 5,
-                temperatureScale: tempScale
+    /// 后台三层模拟实验室：全量 3,541 期严格因果回放 + 近 300 期 8 路影子赛马竞技
+    public func runDeepShadowSimulation(silent: Bool = false) {
+        guard !isRunningShadowArena else { return }
+        let currentDraws = draws
+        let currentPolicy = activePolicy
+        guard currentDraws.count >= 80 else { return }
+
+        isRunningShadowArena = true
+        shadowArenaProgress = 0.0
+
+        let onProgress: @Sendable (Double) -> Void = { [weak self] progress in
+            Task { @MainActor in
+                self?.shadowArenaProgress = progress
+            }
+        }
+
+        Task.detached(priority: .utility) { [weak self] in
+            let (newArena, evolvedPolicy) = ShadowSimulationArena.runHistoricalWarmStart(
+                draws: currentDraws,
+                initialPolicy: currentPolicy,
+                shadowReplayWindow: 300,
+                progressHandler: onProgress
             )
             await MainActor.run { [weak self] in
                 guard let self else { return }
-                self.recommendations[style] = tickets
-                self.upsertCurrentSnapshot(
-                    targetIssue: self.nextExpectedIssue,
-                    recs: self.recommendations,
-                    redProbs: redDist.probs,
-                    blueProbs: blueDist.probs
-                )
-                self.topPickTicket = AutoTuner.selectTopPick(
-                    from: self.recommendations,
-                    tunerState: self.tunerState,
-                    poolYuan: self.latestDraw?.poolAmount ?? 1_200_000_000.0,
-                    isSpecialProvisionActive: special
-                )
-                self.syncWidgetSnapshot()
+                self.shadowArena = newArena
+                self.store.saveShadowArena(newArena)
+                self.isRunningShadowArena = false
+                self.shadowArenaProgress = 1.0
+
+                // 若当前仍是初始 v1.0，则平滑启用全量历史因果预热后的 V2 权重
+                let shouldPromoteWarmStart = self.activePolicy.versionTag == "v1.0" || !silent
+                if shouldPromoteWarmStart {
+                    let prevTag = self.activePolicy.versionTag
+                    let entry = EvolutionJournalEntry(
+                        action: .selfCritique,
+                        fromVersion: prevTag,
+                        toVersion: evolvedPolicy.versionTag,
+                        summary: "全量 \(newArena.warmStartDrawCount) 期因果回放 + \(newArena.shadowReplayDraws) 期 8 路影子演练完成",
+                        livePurchasedBets: self.purchaseAnalytics.totalPurchasedBets,
+                        deviceName: self.currentDeviceName
+                    )
+                    self.journal.insert(entry, at: 0)
+                    self.policies.append(evolvedPolicy)
+                    self.activePolicy = evolvedPolicy
+                    self.config.activePolicyID = evolvedPolicy.id
+                    self.store.saveJournal(self.journal)
+                    self.store.savePolicies(self.policies)
+                    self.store.saveConfig(self.config)
+                    self.recomputeAllEngines()
+                }
+                if !silent {
+                    Haptics.success()
+                    self.showToast("已完成全量 \(newArena.warmStartDrawCount) 期因果模拟演练")
+                }
+            }
+        }
+    }
+
+    /// 蒙特卡洛零假设与漂移压测校准（严格隔离：绝不污染真实选球偏好）
+    public func runMonteCarloCalibration() {
+        guard !isRunningMonteCarlo else { return }
+        isRunningMonteCarlo = true
+
+        Task.detached(priority: .utility) { [weak self] in
+            let res = ShadowSimulationArena.runMonteCarloCalibration(trajectories: 200, drawsPerTrajectory: 120)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.shadowArena.monteCarloCalibration = res
+                self.store.saveShadowArena(self.shadowArena)
+                self.isRunningMonteCarlo = false
+                Haptics.success()
+                self.showToast(res.summary)
             }
         }
     }
@@ -510,7 +556,8 @@ public final class AppState {
 
     private func upsertCurrentSnapshot(
         targetIssue: String,
-        recs: [RecommendationStyle: [RecommendedTicket]],
+        optimal: GlobalOptimalResult,
+        shadows: [ShadowArmID: RecommendedTicket],
         redProbs: [Double],
         blueProbs: [Double]
     ) {
@@ -536,31 +583,44 @@ public final class AppState {
         let special = isSpecialProvisionActive
 
         var snapshotTickets: [SnapshotTicket] = []
-        for style in RecommendationStyle.allCases {
-            let list = recs[style] ?? []
-            for (idx, t) in list.enumerated() {
-                let ev = AntiCrowdingEV.simulateAfterTaxEV(
-                    antiCrowdingScore: t.antiCrowdingScore,
-                    poolAmountYuan: poolYuan,
-                    isSpecialProvisionActive: special
-                ).totalAfterTaxEV
-                snapshotTickets.append(SnapshotTicket(
-                    group: .style,
-                    style: style,
-                    rank: idx + 1,
-                    reds: t.reds,
-                    blue: t.blue,
-                    antiCrowdingScore: t.antiCrowdingScore,
-                    structureScore: t.structureScore,
-                    modeledPostTaxEV: ev
-                ))
-            }
+        // 1. 唯一正式全局最优解
+        snapshotTickets.append(SnapshotTicket(
+            group: .optimal,
+            style: .unifiedOptimal,
+            shadowArm: optimal.activeArm,
+            rank: 1,
+            reds: optimal.ticket.reds,
+            blue: optimal.ticket.blue,
+            antiCrowdingScore: optimal.ticket.antiCrowdingScore,
+            structureScore: optimal.ticket.structureScore,
+            modeledPostTaxEV: optimal.afterTaxEV
+        ))
+        // 2. 8 路影子挑战者
+        for (idx, arm) in ShadowArmID.allCases.enumerated() {
+            guard let t = shadows[arm] else { continue }
+            let ev = AntiCrowdingEV.simulateAfterTaxEV(
+                antiCrowdingScore: t.antiCrowdingScore,
+                poolAmountYuan: poolYuan,
+                isSpecialProvisionActive: special
+            ).totalAfterTaxEV
+            snapshotTickets.append(SnapshotTicket(
+                group: .shadowChallenger,
+                style: .unifiedOptimal,
+                shadowArm: arm,
+                rank: idx + 1,
+                reds: t.reds,
+                blue: t.blue,
+                antiCrowdingScore: t.antiCrowdingScore,
+                structureScore: t.structureScore,
+                modeledPostTaxEV: ev
+            ))
         }
 
+        // 3. 32 注确定性配对随机对照
         let seed = RecommendationSnapshot.makeSeed(forIssue: targetIssue)
         let ctrlTickets = RecommendationSnapshot.generateControlTickets(
             seed: seed,
-            count: 20,
+            count: ShadowSimulationArena.defaultControlCount,
             prevMask: causalState.prevRedMask,
             histExactSet: causalState.histExactSet,
             poolYuan: poolYuan,
@@ -606,6 +666,70 @@ public final class AppState {
             store.saveSnapshots(snapshots)
         }
 
+        // 1. V2 实盘逐期 6 维自我剖析 + 影子赛马 + 在线微调（按期号严格幂等）
+        let processedLive = Set(shadowArena.processedLiveIssues)
+        let pendingLiveSnaps = snapshots
+            .filter { drawMap[$0.targetIssue] != nil && $0.optimalTicket != nil && !processedLive.contains($0.targetIssue) }
+            .sorted { $0.targetIssue < $1.targetIssue }
+
+        if !pendingLiveSnaps.isEmpty {
+            var arenaUpdated = shadowArena
+            var policyUpdated = activePolicy
+            var liveActions: [AutoTunerAction] = []
+            let ascDraws = draws.filter(\.isValid).sorted { $0.issue < $1.issue }
+
+            for snap in pendingLiveSnaps {
+                guard let draw = drawMap[snap.targetIssue] else { continue }
+                let priorDraws = ascDraws.filter { $0.issue < draw.issue }
+                guard !priorDraws.isEmpty else { continue }
+                let stateBefore = WalkForwardBacktest.buildLatestCausalState(from: priorDraws)
+                let step = ShadowSimulationArena.stepLiveDraw(
+                    arena: arenaUpdated,
+                    policy: policyUpdated,
+                    snapshot: snap,
+                    draw: draw,
+                    causalStateBeforeDraw: stateBefore
+                )
+                arenaUpdated = step.newArena
+                policyUpdated = step.newPolicy
+                liveActions.append(contentsOf: step.actions)
+            }
+
+            if arenaUpdated != shadowArena || policyUpdated != activePolicy {
+                self.shadowArena = arenaUpdated
+                self.store.saveShadowArena(arenaUpdated)
+                if policyUpdated.redWeights != activePolicy.redWeights
+                    || policyUpdated.blueWeights != activePolicy.blueWeights
+                    || policyUpdated.activeShadowArm != activePolicy.activeShadowArm
+                    || policyUpdated.temperatureScale != activePolicy.temperatureScale {
+                    self.activePolicy = policyUpdated
+                    if !self.policies.contains(where: { $0.id == policyUpdated.id }) {
+                        self.policies.append(policyUpdated)
+                    }
+                    self.config.activePolicyID = policyUpdated.id
+                    self.store.savePolicies(self.policies)
+                    self.store.saveConfig(self.config)
+                }
+                for act in liveActions {
+                    let entry = EvolutionJournalEntry(
+                        action: act.kind,
+                        fromVersion: act.fromVersion,
+                        toVersion: act.toVersion,
+                        summary: "第 \(act.issue) 期：" + act.summary,
+                        livePurchasedBets: purchaseAnalytics.totalPurchasedBets,
+                        deviceName: currentDeviceName
+                    )
+                    journal.insert(entry, at: 0)
+                    showToast(act.summary)
+                }
+                if !liveActions.isEmpty {
+                    store.saveJournal(journal)
+                    triggerAutoCloudSyncIfEnabled()
+                }
+            }
+        }
+
+        // 2. 兼容旧版 4 流派历史快照结算
         let (nextTuner, actions) = AutoTuner.step(
             state: tunerState,
             snapshots: snapshots,
@@ -678,7 +802,7 @@ public final class AppState {
 
     public func buildVaultSnapshot() -> VaultSnapshot {
         VaultSnapshot(
-            schemaVersion: 2,
+            schemaVersion: 3,
             updatedAt: Date(),
             deviceName: currentDeviceName,
             tickets: savedTickets,
@@ -687,7 +811,8 @@ public final class AppState {
             budgetConfig: config.budgetConfig,
             journal: journal,
             snapshots: snapshots,
-            tunerState: tunerState
+            tunerState: tunerState,
+            shadowArena: shadowArena
         )
     }
 
@@ -705,6 +830,10 @@ public final class AppState {
         self.journal = merged.journal
         self.snapshots = merged.snapshots
         self.tunerState = merged.tunerState
+        if let mergedArena = merged.shadowArena {
+            self.shadowArena = mergedArena
+            store.saveShadowArena(mergedArena)
+        }
 
         autoVerifySavedTickets()
         store.saveTickets(self.savedTickets)
@@ -828,7 +957,7 @@ public final class AppState {
     }
 
     private func syncWidgetSnapshot() {
-        let top = topPickTicket ?? recommendations[.compositeOptimal]?.first
+        let top = optimalResult?.ticket ?? topPickTicket
         let snap = WidgetSharedSnapshot(
             updatedAt: Date(),
             latestDraw: latestDraw,

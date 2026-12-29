@@ -16,7 +16,6 @@ public struct AddPurchaseSheet: View {
     @State private var targetIssue: String = ""
     @State private var multiplier: Int = 1
     @State private var source: TicketSource = .manual
-    @State private var style: RecommendationStyle = .compositeOptimal
     @State private var isPurchased: Bool = true
     @State private var note: String = ""
     @State private var quickPasteText: String = ""
@@ -360,12 +359,18 @@ public struct AddPurchaseSheet: View {
             .pickerStyle(.segmented)
 
             if source == .recommended {
-                Picker("推荐流派", selection: $style) {
-                    ForEach(RecommendationStyle.allCases) { st in
-                        Text(st.shortTitle).tag(st)
-                    }
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(AppTheme.emerald)
+                    Text("自动归入 V2 全局最优解（\(appState.activePolicy.versionTag)）")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
                 }
-                .pickerStyle(.segmented)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(AppTheme.emeraldSoft))
             }
 
             TextField("备注（可选，例如：站点机选 / 守号）", text: $note)
@@ -451,7 +456,7 @@ public struct AddPurchaseSheet: View {
         appState.saveTicket(
             reds: reds,
             blue: selectedBlue,
-            style: source == .recommended ? style : nil,
+            style: source == .recommended ? .unifiedOptimal : nil,
             isPurchased: isPurchased,
             multiplier: multiplier,
             targetIssue: targetIssue,
@@ -519,7 +524,7 @@ public struct AddPurchaseSheet: View {
             appState.saveTicket(
                 reds: item.reds,
                 blue: item.blue,
-                style: source == .recommended ? style : nil,
+                style: source == .recommended ? .unifiedOptimal : nil,
                 isPurchased: isPurchased,
                 multiplier: item.multiplier,
                 targetIssue: targetIssue,
